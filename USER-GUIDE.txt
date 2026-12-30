@@ -798,6 +798,30 @@ ABOVE THE CODE
   description starts at 160 characters, about where search
   engines cut one short.
 
+TAGS
+
+  Preferences > Tags is the list of series and topics, each in
+  the one wording to use. Squarespace treats "Short-term" and
+  "Short-Term" as different tags, so the converter:
+
+    writes a tag as it is in the list, whatever capitals or
+    punctuation the article used
+
+    warns when one is close to a tag in the list but not the
+    same, as with "Mission" and "Missions"
+
+    adds a tag it has never seen, and says so
+
+  Start with "Add the site's tags", which brings in every tag
+  and category the site has. To change a wording, edit it here:
+  the old one moves to "Also written as", and articles that use
+  it come out with the new one. Posts already on the site keep
+  their old tag until it is changed there.
+
+  The list is kept on this computer. Colleagues get the same
+  start by adding the site's tags to theirs. "Copy the list"
+  gives it as text, to send to authors.
+
 WHERE FINISHED FILES GO
 
   Beside the original, or a folder of your choosing.

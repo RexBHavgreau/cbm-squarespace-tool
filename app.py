@@ -305,6 +305,7 @@ class OlderArticles(tk.Toplevel):
         form = tk.Frame(self)
         form.pack(side="bottom", fill="x", padx=18, pady=(8, 0))
         self.vars = {}
+        self.known = core.options()["tags"]
         for row, (key, label, hint) in enumerate((
                 ("author", "Author", "commas between several"),
                 ("series", "Series", "the same words for every part"),
@@ -314,14 +315,25 @@ class OlderArticles(tk.Toplevel):
             self.vars[key] = tk.StringVar()
             self.vars[key].trace_add("write", self.update_tags)
             tk.Label(form, text=label, width=16, anchor="w").grid(row=row, column=0)
-            tk.Entry(form, textvariable=self.vars[key], width=52).grid(
-                row=row, column=1, pady=2)
+            if key == "series":
+                self.series_box = ttk.Combobox(form, textvariable=self.vars[key],
+                                               width=50)
+                self.series_box.grid(row=row, column=1, pady=2)
+            else:
+                tk.Entry(form, textvariable=self.vars[key], width=52).grid(
+                    row=row, column=1, pady=2)
+            if key == "topics":
+                self.add_topic = ttk.Combobox(form, state="readonly", width=30)
+                self.add_topic.grid(row=row, column=2, padx=8, sticky="w")
+                self.add_topic.bind("<<ComboboxSelected>>", self.topic_chosen)
+                continue
             tk.Label(form, text=hint, fg="#777").grid(row=row, column=2, padx=8,
                                                       sticky="w")
         self.video = tk.BooleanVar()
         self.video.trace_add("write", self.update_tags)
         tk.Checkbutton(form, text="This is a video", variable=self.video).grid(
             row=5, column=1, sticky="w")
+        self.offer_tags()
         self.result = tk.Label(form, anchor="w", justify="left", wraplength=850)
         self.result.grid(row=6, column=0, columnspan=3, sticky="w", pady=(6, 4))
         self.code = scrolledtext.ScrolledText(form, height=8, wrap="word", width=100,
@@ -345,6 +357,19 @@ class OlderArticles(tk.Toplevel):
         self.tree.bind("<<TreeviewSelect>>", self.selected)
         self.enable(False)
         self.geometry(f"+{parent.winfo_rootx() + 20}+{parent.winfo_rooty() + 10}")
+
+    def offer_tags(self):
+        """Known tags to pick from, so there is less to type."""
+        names = [t["name"] for t in self.known]
+        self.series_box.configure(values=names)
+        self.add_topic.configure(values=names)
+        self.add_topic.set("add a topic you have used")
+
+    def topic_chosen(self, _event=None):
+        picked, now = self.add_topic.get(), core.split_names(self.vars["topics"].get())
+        if picked not in now:
+            self.vars["topics"].set(", ".join(now + [picked]))
+        self.add_topic.set("add a topic you have used")
 
     def enable(self, on):
         for button in (self.tags_btn, self.block_btn, self.open_btn):
@@ -385,6 +410,12 @@ class OlderArticles(tk.Toplevel):
 
     def show(self, entries, position=None):
         self.entries, self.entry = entries, None
+        # What the site already uses is the wording to keep to.
+        used = [name for e in entries for name in e["tags"] + e["topics"]]
+        if used:
+            core.remember_tags(used)
+            self.known = core.options()["tags"]
+            self.offer_tags()
         self.enable(False)
         self.tree.delete(*self.tree.get_children())
         for index, e in enumerate(entries):
@@ -424,16 +455,19 @@ class OlderArticles(tk.Toplevel):
     def made(self):
         fields = {key: var.get().strip() for key, var in self.vars.items()}
         fields["type"] = "video" if self.video.get() else "article"
-        return core.describe_older(self.entry, fields)
+        return core.describe_older(self.entry, fields, self.known)
 
     def update_tags(self, *_args):
         if self.entry is None:
             return
-        tags, block = self.made()
+        tags, block, about = self.made()
         takes = self.entry["takes_tags"]
         self.result.configure(text="Tags:  " + (", ".join(tags) or "none yet")
                               if takes else "Tags:  Squarespace has none for this "
                               "kind of page, so only the code applies.")
+        if about["notes"]:
+            self.result.configure(
+                text=self.result["text"] + "\n" + "\n".join(about["notes"]))
         self.tags_btn.configure(state="normal" if takes and tags else "disabled")
         self.code.configure(state="normal")
         self.code.delete("1.0", "end")
@@ -443,6 +477,9 @@ class OlderArticles(tk.Toplevel):
     def copy(self, which):
         made = self.made()
         text = ", ".join(made[0]) if which == 0 else made[1]
+        if core.remember_tags(made[2]["new_tags"]):
+            self.known = core.options()["tags"]
+            self.offer_tags()
         self.clipboard_clear()
         self.clipboard_append(text)
         self.note.configure(text="Tags copied." if which == 0 else
@@ -942,7 +979,7 @@ class RowEditor(tk.Toplevel):
         bar.pack(side="right", fill="y")
         self.tree.pack(side="left", fill="both", expand=True)
         self.tree.bind("<<TreeviewSelect>>", self.selected)
-        self.refresh(self.rows[0]["id"])
+        self.refresh(self.rows[0]["id"] if self.rows else None)
         self.geometry(f"+{parent.winfo_rootx() + 30}+{parent.winfo_rooty() + 20}")
 
     # -- the form --
@@ -967,6 +1004,10 @@ class RowEditor(tk.Toplevel):
         self.tree.delete(*self.tree.get_children())
         for row in self.rows:
             self.tree.insert("", "end", iid=row["id"], values=self.describe(row))
+        if select is None:                # an empty list has nothing to show
+            self.load(self.blank(""))
+            self.remove_btn.configure(state="disabled")
+            return
         self.tree.selection_set(select)
         self.tree.see(select)
         self.show(select)
@@ -1001,11 +1042,11 @@ class RowEditor(tk.Toplevel):
         self.first.focus_set()
 
     def remove(self):
-        if self.current in self.built_in:
+        if self.current is None or self.current in self.built_in:
             return
         index = self.rows.index(self.row(self.current))
         del self.rows[index]
-        self.refresh(self.rows[max(0, index - 1)]["id"])
+        self.refresh(self.rows[max(0, index - 1)]["id"] if self.rows else None)
 
     def move(self, step):
         self.commit()
@@ -1021,7 +1062,7 @@ class RowEditor(tk.Toplevel):
                 "Put this list back to the way it comes out of the box? "
                 "Anything you added to it is removed.", parent=self):
             self.rows = self.defaults()
-            self.refresh(self.rows[0]["id"])
+            self.refresh(self.rows[0]["id"] if self.rows else None)
 
     def save(self):
         self.commit()
@@ -1127,6 +1168,123 @@ class StyleRules(RowEditor):
 
     def write(self, data):
         data["style_rules"] = core.changed_rules(self.rows)
+
+
+class TagList(RowEditor):
+    """The agreed wording of every tag, and what else should become it."""
+    title_text = "Tags"
+    intro = ("The wording to use for each series and topic. Squarespace treats "
+             "tags that differ by even a capital letter as different, so the "
+             "converter writes them all as they are here. Change a tag's wording "
+             "and the old one is kept beside it, so articles that still use it "
+             "come out with the new.")
+    add_label = "Add a tag"
+    columns = (("name", "Tag", 330), ("also", "Also written as", 390))
+    built_in = frozenset()
+
+    def __init__(self, parent, tags, url, on_save):
+        self.url = url
+        super().__init__(parent, [{"id": uuid.uuid4().hex[:8], "name": t["name"],
+                                   "also": list(t.get("also") or []), "was": t["name"]}
+                                  for t in tags], on_save)
+
+    def build_form(self):
+        self.name, self.also = tk.StringVar(), tk.StringVar()
+        self.first = self.field("Tag", self.name, "exactly as it should appear")
+        self.field("Also written as", self.also, "commas between several")
+        row = tk.Frame(self.form)
+        row.pack(fill="x", pady=(8, 0))
+        self.site_btn = tk.Button(row, text="Add the site's tags",
+                                  command=self.from_site)
+        self.site_btn.pack(side="left")
+        tk.Button(row, text="Copy the list", command=self.copy).pack(
+            side="left", padx=8)
+        self.note = tk.Label(row, fg="#555", anchor="w")
+        self.note.pack(side="left", fill="x", expand=True)
+
+    def describe(self, row):
+        return row["name"] or "(no wording yet)", ", ".join(row["also"])
+
+    def load(self, row):
+        self.name.set(row["name"])
+        self.also.set(", ".join(row["also"]))
+
+    def store(self, row):
+        name = " ".join(self.name.get().replace(",", " ").split())
+        also = [n for n in core.split_names(self.also.get()) if n != name]
+        was = row["was"]
+        if was and was != name and was not in also:
+            also.append(was)
+        row.update(name=name, also=also)
+
+    def blank(self, id_):
+        return {"id": id_, "name": "", "also": [], "was": ""}
+
+    def defaults(self):
+        return []
+
+    def plain(self):
+        return [{"name": r["name"], "also": r["also"]} for r in self.rows]
+
+    def copy(self):
+        self.commit()
+        self.clipboard_clear()
+        self.clipboard_append("\n".join(r["name"] for r in self.rows if r["name"]))
+        self.note.configure(text="Copied, one to a line.")
+
+    def from_site(self):
+        """Fetched on a thread; only the window's own loop touches the window."""
+        answer = []
+        self.site_btn.configure(state="disabled")
+        self.note.configure(text="Reading…")
+
+        def work():
+            try:
+                answer.append((core.site_tags(self.url), None))
+            except Exception as exc:                          # noqa: BLE001
+                answer.append((None, str(exc)))
+
+        def collect():
+            if not self.winfo_exists():
+                return
+            if not answer:
+                self.after(100, collect)
+                return
+            self.site_btn.configure(state="normal")
+            names, wrong = answer[0]
+            if wrong:
+                self.note.configure(text="")
+                messagebox.showwarning("Could not read the site", wrong, parent=self)
+                return
+            self.commit()
+            have = {r["name"] for r in self.rows}
+            new = [t for t in core.add_tags(self.plain(), names)
+                   if t["name"] not in have]
+            self.rows += [{**t, "id": uuid.uuid4().hex[:8], "was": t["name"]}
+                          for t in new]
+            self.rows.sort(key=lambda r: r["name"].lower())
+            self.refresh(self.current or (self.rows[0]["id"] if self.rows else None))
+            self.note.configure(text=f"{len(new)} added from the site.")
+
+        threading.Thread(target=work, daemon=True).start()
+        self.after(100, collect)
+
+    def problem(self):
+        taken = {}
+        for row in self.rows:
+            if not row["name"]:
+                return row["id"], "Give this tag its wording, or remove it."
+            for name in [row["name"], *row["also"]]:
+                key = core.tag_key(name)
+                if taken.get(key, row["id"]) != row["id"]:
+                    return row["id"], (f"\u201c{name}\u201d is on two lines, so the "
+                                       "converter could not tell which to use. Take "
+                                       "it off one of them.")
+                taken[key] = row["id"]
+        return None
+
+    def write(self, data):
+        data["tags"] = sorted(self.plain(), key=lambda t: t["name"].lower())
 
 
 class HeaderSections(RowEditor):
@@ -1534,6 +1692,7 @@ class App:
         prefs.add_command(label="Styles and what they become…",
                           command=self.open_rules)
         prefs.add_command(label="Above the code…", command=self.open_header)
+        prefs.add_command(label="Tags…", command=self.open_tags)
         prefs.add_separator()
         self.auto_check = tk.BooleanVar(
             value=self.opts.get("check_at_startup", True))
@@ -1584,6 +1743,11 @@ class App:
     def open_header(self):
         HeaderSections(self.root, self.opts["header"], self.preferences_saved)
 
+    def open_tags(self):
+        self.opts = core.options()           # conversions add to the list
+        TagList(self.root, self.opts["tags"], self.opts["articles_url"],
+                self.preferences_saved)
+
     def open_css(self):
         OwnCss(self.root, self.opts, self.styles_saved)
 
@@ -1605,7 +1769,7 @@ class App:
         if not messagebox.askyesno(
                 "Reset everything",
                 "Put every setting back to the way it comes out of the box?\n\n"
-                "That includes any styles, sections above the code and CSS of "
+                "That includes any styles, sections above the code, tags and CSS of "
                 "your own.\n\n"
                 "The house template is remembered separately and is not affected."):
             return
@@ -2036,6 +2200,10 @@ class App:
                     self.last_output = out_txt
                 if out_html.parent != path.parent:
                     self.say(f"    in {out_html.parent}")
+                new = core.remember_tags(meta.get("new_tags") or [])
+                if new:
+                    self.say("    added to your list of tags: " + ", ".join(new))
+                    self.opts["tags"] = core.options()["tags"]
                 done += 1
             except Exception as exc:                      # noqa: BLE001
                 self.say(f"    FAILED  {exc}")

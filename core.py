@@ -205,6 +205,7 @@ DEFAULTS = {
     "style_rules": [],              # rows that differ from DEFAULT_RULES
     "header": [],                   # rows above the code, in order
     "articles_url": "https://cbm.tmai.org/articles",
+    "tags": [],                     # {"name": ..., "also": [...]}, see settle_tag
     "custom_css": "",               # added to the end of the stylesheet
     "output": "beside",             # beside the original, or a chosen folder
     "output_folder": "",
@@ -2027,7 +2028,79 @@ def sorted_scripture(counts):
     return [(ref, counts[ref]) for ref in sorted(counts, key=key)]
 
 
-def describe_article(found, scripture, meta):
+# ------------------------------------------------------------------ tags ---
+# Squarespace matches tags letter for letter, so "Short-term Ministries" and
+# "Short-Term Ministries" are strangers. The list holds the one wording to
+# use, and any others that should become it.
+
+def tag_key(name):
+    """What a tag comes down to without capitals, spaces or punctuation."""
+    return _style_key(name)
+
+
+def settle_tag(text, known):
+    """
+    The agreed wording of a tag. Returns (wording, what it resembles):
+    a known tag in other capitals or punctuation, or listed as another way of
+    writing one, becomes that tag. Something merely similar is left alone and
+    named in the second part, since only an editor can say which was meant.
+    """
+    import difflib
+    text = re.sub(r"\s+", " ", str(text)).strip()
+    key = _style_key(text)
+    if not key:
+        return text, None
+    for row in known:                       # exact wording beats everything
+        if row["name"] == text:
+            return text, None
+    for row in known:
+        if key in [_style_key(n) for n in [row["name"], *row.get("also", [])]]:
+            return row["name"], None
+    near, best = None, 0.8
+    for row in known:
+        for name in [row["name"], *row.get("also", [])]:
+            other = _style_key(name)
+            # "Part 1" and "Part 2" are not misspellings of each other.
+            if min(len(key), len(other)) < 5 or \
+                    re.findall(r"\d+", key) != re.findall(r"\d+", other):
+                continue
+            score = difflib.SequenceMatcher(None, key, other).ratio()
+            if score > best:
+                near, best = row["name"], score
+    return text, near
+
+
+def add_tags(known, names):
+    """The list with any new names added; those already on it are not."""
+    rows = copy.deepcopy(known)
+    for name in names:
+        name = re.sub(r"\s+", " ", str(name)).strip()
+        taken = {_style_key(n) for row in rows for n in [row["name"], *row.get("also", [])]}
+        if name and _style_key(name) not in taken:
+            rows.append({"name": name, "also": []})
+    return sorted(rows, key=lambda row: row["name"].lower())
+
+
+def remember_tags(names):
+    """Add to the saved list. Returns the names that were new."""
+    data = load_settings()
+    before = data.get("tags") or []
+    after = add_tags(before, names)
+    if len(after) != len(before):
+        data["tags"] = after
+        save_settings(data)
+    had = {row["name"] for row in before}
+    return [row["name"] for row in after if row["name"] not in had]
+
+
+def site_tags(url, timeout=20):
+    """Every tag and category the site's blog has."""
+    base = (url if "://" in url else "https://" + url).rstrip("/")
+    about = _site_json(base + "?format=json", timeout).get("collection") or {}
+    return list(about.get("tags") or []) + list(about.get("categories") or [])
+
+
+def describe_article(found, scripture, meta, known=()):
     """
     Everything the site's other pages could want to know about this one.
     Returns (metadata, tags, lines for the report).
@@ -2044,6 +2117,23 @@ def describe_article(found, scripture, meta):
             "topics": split(found.get("topics")), "series": found.get("series") or "",
             "part": found.get("part") or "", "main_scripture": main,
             "scripture": [f"{b} {p}" for (b, p), _n in scripture]}
+    new = []
+    def settle(name):
+        wording, near = settle_tag(name, known)
+        if wording != name:
+            log.append(f"tag \u201c{name}\u201d written as \u201c{wording}\u201d, "
+                       "as in your list")
+        elif near:
+            log.append(f"WARNING tag \u201c{name}\u201d is close to \u201c{near}\u201d, "
+                       "which is in your list. If they are the same, use that wording; "
+                       "if not, add it in Preferences \u203a Tags")
+        elif wording not in [row["name"] for row in known]:
+            new.append(wording)
+        return wording
+    if data["series"]:
+        data["series"] = settle(data["series"])
+    data["topics"] = list(dict.fromkeys(settle(t) for t in data["topics"]))
+    meta["new_tags"] = new
     if not data["topics"]:
         log.append("no topic given; add a line starting \u201cTopics:\u201d at the top")
     # Books only: a tag per verse would swamp the site. Those the editor
@@ -2251,7 +2341,8 @@ def convert(path, decide_orphans=None, opts=None, pdf_file=None):
     meta, words, minutes = assemble(soup, opts, pdf_file)
     meta["pictures"] = pictures
     meta["scripture"] = article_scripture(soup)
-    metadata, meta["tags"], meta_log = describe_article(described, meta["scripture"], meta)
+    metadata, meta["tags"], meta_log = describe_article(
+        described, meta["scripture"], meta, opts.get("tags") or [])
     rtl = mark_languages(soup)
     inline_he = tag_inline_hebrew(soup)
 
@@ -3415,18 +3506,21 @@ def _site_article(item, site, video=False, website=None):
     }
 
 
-def describe_older(entry, fields):
+def describe_older(entry, fields, known=()):
     """
     For an article already on the site: its full list of tags, keeping those
     it has, and the hidden block to paste at the end of its code.
     """
     about = {**entry, "authors": split_authors(fields["author"])
              if "author" in fields else entry["authors"]}
-    data, tags, _log = describe_article(fields, entry["scripture"], about)
+    data, tags, log = describe_article(fields, entry["scripture"], about, known)
     data["published"] = entry["published"]
-    have = {t.lower() for t in entry["tags"]}
-    tags = entry["tags"] + [t for t in tags if t.lower() not in have]
-    return tags, metadata_block(data)
+    # Those it has are kept, in the wording now agreed.
+    kept = list(dict.fromkeys(settle_tag(t, known)[0] for t in entry["tags"]))
+    have = {t.lower() for t in kept}
+    tags = kept + [t for t in tags if t.lower() not in have]
+    about["notes"] = [line for line in log if "tag \u201c" in line]
+    return tags, metadata_block(data), about
 
 
 SAMPLE_BODY = """<p class="cbm-byline">By <a href="/profile/chris-burnett">Chris Burnett</a> and <a href="/profile/scott-callaham">Scott Callaham</a></p>

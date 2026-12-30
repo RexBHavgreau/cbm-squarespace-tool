@@ -67,6 +67,10 @@ Paste an article's link: its title, author, date, series, part and
 Scripture are read from the page, the editor corrects or adds the rest,
 and the app builds the tags and the hidden code to paste in.
 
+Tags keep one wording. The app holds a list of series and topics
+(Preferences › Tags), filled from the site's own; a tag written another
+way is put right, a near miss is warned about, and a new one is added.
+
 "More in this series" at the end of every article: the next part and an
 earlier one, and one more that shares a topic, chosen automatically
 when the page opens. It is one script for the whole site, pasted once
