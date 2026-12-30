@@ -353,6 +353,12 @@ STYLE_SCHEMA = [
         ("card_thumb_width", "Picture column", "em", 15),
         ("card_wide_at", "Side by side at or above", "em", 46),
     ]),
+    ("More in this series", [
+        ("more_heading", "Heading", "text", "More in this series"),
+        ("more_other", "Heading, if no series", "text", "Related articles"),
+        ("more_size", "Title size", "em", 1.0),
+        ("more_pictures", "Show pictures", "bool", True),
+    ]),
     ("Footnotes", [
         ("fn_weight", "Number weight", "weight", 600),
     ]),
@@ -670,6 +676,32 @@ def article_css(opts=None, wrap=True):
     grid-template-columns:{v['card_thumb_width']}em 1fr; gap:1.6em; align-items:start;
   }}
 }}
+
+/* ---- More in this series, at the end of each article ----------------- */
+.cbm-more {{
+  clear:both; margin:3em 0 0; padding-top:1.6em;
+  border-top:1px solid color-mix(in srgb, currentColor 22%, transparent);
+}}
+.cbm-more .cbm-more-heading {{ margin:0 0 1em; }}
+.cbm-more .cbm-more-row {{
+  display:grid; grid-template-columns:1fr; gap:1.6em;
+}}
+@media (min-width:640px) {{
+  .cbm-more .cbm-more-row {{ grid-template-columns:repeat(3, 1fr); }}
+}}
+.cbm-more .cbm-more-card img {{
+  width:100%; height:auto; aspect-ratio:3/2; object-fit:cover;
+  display:{'block' if v['more_pictures'] else 'none'}; margin-bottom:0.8em;
+}}
+.cbm-more .cbm-more-label, .cbm-more .cbm-more-date {{
+  margin:0 0 0.4em; font-size:0.72em; letter-spacing:0.08em;
+  text-transform:uppercase; opacity:0.7;
+}}
+.cbm-more .cbm-more-title {{
+  margin:0 0 0.4em; font-size:{v['more_size']}em; line-height:1.35;
+}}
+.cbm-more .cbm-more-title a {{ color:inherit !important; text-decoration:none !important; }}
+.cbm-more .cbm-more-title a:hover {{ text-decoration:underline !important; }}
 {own}{CSS_END}"""
     return f"<style>\n{css}\n</style>" if wrap else css
 
@@ -718,6 +750,224 @@ SHARE_SCRIPT = """
 })();
 </script>
 """
+
+MORE_SCRIPT = r"""<script>
+/* CBM Article Converter __VERSION__ - more in this series.
+   Goes once in Settings > Advanced > Code Injection > Footer. */
+(function () {
+  var HEADING = __HEADING__, OTHER = __OTHER__;
+  var home = document.querySelector('.blog-item-content');
+  if (!home || document.querySelector('.cbm-more')) { return; }
+  var path = location.pathname.replace(/\/+$/, '');
+  var blog = path.replace(/\/[^\/]*$/, '');
+  if (!blog) { return; }
+
+  function key(s) { return String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ''); }
+  function has(list, name) { return list.some(function (x) { return key(x) === key(name); }); }
+
+  /* What the pages say about an article: its hidden metadata if it has any,
+     otherwise what its title and tags show. */
+  function describe(item) {
+    var meta = {};
+    var hidden = String(item.body || '')
+      .match(/<script[^>]*cbm-meta[^>]*>([\s\S]*?)<\/script>/);
+    if (hidden) { try { meta = JSON.parse(hidden[1]); } catch (e) {} }
+    var m = String(item.title || '')
+      .match(/^(.+?)[\s,:(\u2013\u2014-]*\b(?:pt|part)\.?\s*(\d+)\b/i);
+    return {
+      id: item.id, title: item.title, url: item.fullUrl, when: item.publishOn || 0,
+      image: item.assetUrl || '', tags: item.tags || [],
+      topics: (meta.topics || []).concat(item.categories || []),
+      authors: meta.authors || [], series: meta.series || '',
+      stem: m ? key(m[1].split(':')[0]) : '', part: parseInt(meta.part || (m && m[2]), 10) || 0
+    };
+  }
+
+  function read(url) {
+    return fetch(url, { credentials: 'same-origin' }).then(function (r) {
+      if (!r.ok) { throw new Error(r.status); }
+      return r.json();
+    });
+  }
+
+  /* Every article with a tag or category, remembered for half an hour. */
+  var zone;
+  function list(kind, name) {
+    var store = 'cbm-more:' + blog + ':' + kind + ':' + name;
+    try {
+      var kept = JSON.parse(sessionStorage.getItem(store));
+      if (kept && Date.now() - kept.at < 1800000) { return Promise.resolve(kept.items); }
+    } catch (e) {}
+    var found = [];
+    function page(offset, left) {
+      return read(blog + '?format=json&' + kind + '=' + encodeURIComponent(name) +
+                  (offset ? '&offset=' + offset : '')).then(function (data) {
+        found = found.concat((data.items || []).map(describe));
+        var next = data.pagination && data.pagination.nextPageOffset;
+        return next && left ? page(next, left - 1) : found;
+      });
+    }
+    return page('', 5).then(function (items) {
+      try {
+        sessionStorage.setItem(store, JSON.stringify({ at: Date.now(), items: items }));
+      } catch (e) {}
+      return items;
+    }, function () { return []; });
+  }
+
+  /* One after another, stopping as soon as `use` is satisfied, so a reader
+     downloads no more than is needed. */
+  function each(names, kind, use) {
+    return names.reduce(function (before, name) {
+      return before.then(function (done) {
+        return done || list(kind, name).then(function (items) {
+          return use(items, name);
+        });
+      });
+    }, Promise.resolve(false));
+  }
+
+  function sameSeries(me, other) {
+    if (me.series && other.series) { return key(me.series) === key(other.series); }
+    if (me.series && has(other.tags, me.series)) { return true; }
+    return !!me.stem && me.stem === other.stem;
+  }
+
+  function order(a, b) {
+    return a.part && b.part && a.part !== b.part ? a.part - b.part : a.when - b.when;
+  }
+
+  /* The next part and the one before. With no next part yet, the two before;
+     with none before, the two that follow. */
+  function neighbours(me, series) {
+    var before = series.filter(function (x) { return order(x, me) < 0; }).sort(order);
+    var after = series.filter(function (x) { return order(x, me) >= 0; }).sort(order);
+    if (!after.length) { return before.slice(-2).reverse(); }
+    if (!before.length) { return after.slice(0, 2); }
+    return [after[0], before[before.length - 1]];
+  }
+
+  function el(tag, name, text) {
+    var made = document.createElement(tag);
+    if (name) { made.className = name; }
+    if (text) { made.textContent = text; }
+    return made;
+  }
+
+  function card(item, label) {
+    var box = el('div', 'cbm-more-card');
+    if (item.image) {
+      var link = el('a'), img = el('img');
+      link.href = item.url;
+      link.tabIndex = -1;
+      link.setAttribute('aria-hidden', 'true');
+      img.src = item.image + (item.image.indexOf('?') < 0 ? '?format=500w' : '');
+      img.alt = '';
+      img.loading = 'lazy';
+      link.appendChild(img);
+      box.appendChild(link);
+    }
+    if (label) { box.appendChild(el('p', 'cbm-more-label', label)); }
+    var title = el('h4', 'cbm-more-title'), a = el('a', '', item.title);
+    a.href = item.url;
+    title.appendChild(a);
+    box.appendChild(title);
+    if (item.when) {
+      var d = new Date(item.when), as = function (o) {
+        if (zone) { o.timeZone = zone; }
+        return d.toLocaleDateString('en-GB', o);
+      };
+      box.appendChild(el('p', 'cbm-more-date',
+        as({ day: 'numeric', month: 'long', year: 'numeric' })));
+    }
+    return box;
+  }
+
+  function show(me, series, related) {
+    if (!series.length && !related.length) { return; }
+    var block = el('div', 'cbm-more');
+    block.appendChild(el('h3', 'cbm-more-heading', series.length ? HEADING : OTHER));
+    var row = el('div', 'cbm-more-row');
+    series.forEach(function (x) {
+      row.appendChild(card(x, order(x, me) >= 0 ? 'Next' : 'Earlier'));
+    });
+    related.forEach(function (x) {
+      row.appendChild(card(x, series.length ? 'Related' : ''));
+    });
+    block.appendChild(row);
+    /* Two early posts carry a hand-made "Next in the Series"; not both. */
+    var older = document.getElementById('cbm-next-in-series');
+    if (older) { older.remove(); }
+    home.appendChild(block);
+  }
+
+  function run() {
+    read(path + '?format=json').then(function (data) {
+      if (!data.item) { return; }
+      zone = data.website && data.website.timeZone;
+      var me = describe(data.item), series = [], related = [];
+      var other = function (x) { return x.id !== me.id; };
+      /* The series' own tag first, then any other the article has. */
+      var tags = me.tags.filter(function (t) { return !has([me.series], t); });
+      if (me.series) { tags.unshift(me.series); }
+      var looking = me.series || me.stem
+        ? each(tags, 'tag', function (items) {
+            series = items.filter(other).filter(function (x) { return sameSeries(me, x); });
+            return series.length > 0;
+          })
+        : Promise.resolve();
+      return looking.then(function () {
+        var picked = neighbours(me, series);
+        var want = picked.length ? 1 : 3;
+        var take = function (items) {
+          items.filter(other).filter(function (x) {
+            return !sameSeries(me, x) &&
+              !related.some(function (y) { return y.id === x.id; });
+          }).sort(function (a, b) { return b.when - a.when; })
+            .slice(0, want - related.length)
+            .forEach(function (x) { related.push(x); });
+          return related.length >= want;
+        };
+        /* Topics first; then whatever other tags it has, which are the books
+           of the Bible it leans on. Never the series' or an author's name. */
+        var topics = me.topics.filter(function (t, i, all) { return all.indexOf(t) === i; });
+        var rest = me.tags.filter(function (t) {
+          return !has(topics, t) && !has([me.series], t) && !has(me.authors, t) &&
+            !(me.stem && key(t) && me.stem.indexOf(key(t)) >= 0);
+        });
+        return each(topics, 'tag', take)
+          .then(function (done) { return done || each(topics, 'category', take); })
+          .then(function (done) { return done || each(rest, 'tag', take); })
+          .then(function () { show(me, picked, related); });
+      });
+    }).catch(function () {});       /* an article without it is still fine */
+  }
+
+  /* Nothing is fetched until the reader is nearing the end. */
+  if (!window.IntersectionObserver) { run(); return; }
+  var mark = el('div');
+  home.appendChild(mark);
+  var watch = new IntersectionObserver(function (seen) {
+    if (seen.some(function (x) { return x.isIntersecting; })) {
+      watch.disconnect();
+      mark.remove();
+      run();
+    }
+  }, { rootMargin: '1500px 0px' });
+  watch.observe(mark);
+})();
+</script>"""
+
+
+def more_script(opts=None):
+    """The one script, for the whole site, that ends each article with others."""
+    import json
+    v = style_values(opts)
+    quoted = lambda text: json.dumps(str(text)).replace("<", "\\u003c")
+    return (MORE_SCRIPT.replace("__VERSION__", VERSION)
+            .replace("__HEADING__", quoted(v["more_heading"]))
+            .replace("__OTHER__", quoted(v["more_other"])))
+
 
 HEB = re.compile(r'[\u0590-\u05FF\uFB1D-\uFB4F]')
 GRK = re.compile(r'[\u0370-\u03FF\u1F00-\u1FFF]')
@@ -2953,8 +3203,7 @@ def fetch_article(url, timeout=15):
             published = item.get("publishOn")
             when = ""
             if published:
-                when = datetime.datetime.fromtimestamp(
-                    published / 1000, datetime.timezone.utc).strftime("%d %B %Y").lstrip("0")
+                when = _site_date(published, data.get("website")).strftime("%d %B %Y").lstrip("0")
             excerpt = re.sub(r"<[^>]+>", "", item.get("excerpt") or "").strip()
             return {
                 "video": is_site_video(item, collection),
@@ -3090,7 +3339,7 @@ def site_articles(url, timeout=20):
         items[key] = linked
         position = list(items).index(key)
     kind = (page.get("collection") or {}).get("typeName")
-    out = [_site_article(item, site, video=kind == "lessons")
+    out = [_site_article(item, site, kind == "lessons", page.get("website"))
            for item in items.values()]
     # Every part must carry the same series name, letter for letter. If the
     # parts already share a tag no other article has, such as "John G. Paton",
@@ -3098,7 +3347,9 @@ def site_articles(url, timeout=20):
     groups = {}
     for entry in out:
         if entry["stem"]:
-            groups.setdefault(_style_key(entry["stem"]), []).append(entry)
+            # Parts may each have a subtitle of their own.
+            stem = entry["stem"].split(":")[0].strip()
+            groups.setdefault(_style_key(stem), []).append(entry)
     for key, group in groups.items():
         elsewhere = {tag for e in out if e not in group for tag in e["tags"]}
         shared = {}
@@ -3113,7 +3364,22 @@ def site_articles(url, timeout=20):
     return out, position
 
 
-def _site_article(item, site, video=False):
+def _site_date(stamp, website):
+    """A post's date where the site is, not in Greenwich: an evening post
+    would otherwise be given tomorrow's date."""
+    if not stamp:
+        return None
+    moment = datetime.datetime.fromtimestamp(stamp / 1000, datetime.timezone.utc)
+    try:
+        import zoneinfo
+        return moment.astimezone(zoneinfo.ZoneInfo(website["timeZone"]))
+    except Exception:                                          # noqa: BLE001
+        # Windows may have no time zone list; the site's offset is near enough.
+        return moment + datetime.timedelta(
+            milliseconds=(website or {}).get("timeZoneOffset") or 0)
+
+
+def _site_article(item, site, video=False, website=None):
     import json
     soup = BeautifulSoup(item.get("body") or "", "html.parser")
     known = {}
@@ -3131,9 +3397,8 @@ def _site_article(item, site, video=False):
     if not authors and (item.get("author") or {}).get("displayName"):
         authors = [item["author"]["displayName"].strip()]
     authors = [a.title() if a.isupper() else a for a in authors]
-    published = datetime.datetime.fromtimestamp(
-        item["publishOn"] / 1000, datetime.timezone.utc).strftime("%Y-%m-%d") \
-        if item.get("publishOn") else ""
+    when = _site_date(item.get("publishOn"), website)
+    published = when.strftime("%Y-%m-%d") if when else ""
     m = PART_IN_TITLE.match(title)
     return {
         "title": title, "url": site + (item.get("fullUrl") or ""),

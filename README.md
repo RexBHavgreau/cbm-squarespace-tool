@@ -67,6 +67,16 @@ Paste an article's link: its title, author, date, series, part and
 Scripture are read from the page, the editor corrects or adds the rest,
 and the app builds the tags and the hidden code to paste in.
 
+"More in this series" at the end of every article: the next part and an
+earlier one, and one more that shares a topic, chosen automatically
+when the page opens. It is one script for the whole site, pasted once
+into Code Injection (Designer › Copy the More in this series script).
+**Re-export the stylesheet to go with it.**
+
+The stylesheet window's instructions are no longer copied along with
+the stylesheet. They used to be pasted in above it, where they could
+stop its first rule, the blurb's, from working.
+
 ### 1.7.0
 
 **Windows only.** The Mac app is no longer built or attached to

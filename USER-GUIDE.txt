@@ -616,6 +616,34 @@ LINKS
   footnote numbers. Share icons are never underlined, and nor
   is a boxed PDF link, since the box already marks it.
 
+MORE IN THIS SERIES
+
+  Ends every article with up to three others, chosen when the
+  page is opened, so nothing is kept up by hand:
+
+    two from its series   the next part and the one before. If
+                          the next is not out yet, the two
+                          before; for part 1, the two after.
+    one that shares a     the newest with the same topic, from
+    topic                 outside the series.
+
+  An article in no series gets up to three that share a topic,
+  under "Related articles". With nothing to show, nothing
+  appears.
+
+  To set it up, once for the whole site: Designer > Copy the
+  More in this series script, and paste it into Squarespace
+  under Settings > Advanced > Code Injection, in the Footer
+  box, below what is already there. Then copy the article
+  stylesheet into Custom CSS again. The headings, title size
+  and pictures are set in Article styles; after changing a
+  heading, paste the script again.
+
+  It goes by the TAGS on each post. An article without its
+  series tag is not found by the others, and tags must be
+  spelled the same, capitals included. Topics are read from
+  the hidden metadata and the post's categories.
+
 METADATA FOR AN OLDER ARTICLE
 
   Builds the hidden metadata for an article already on the
