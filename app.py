@@ -1,6 +1,6 @@
 """
 CBM Article Converter
-Version 1.9.0
+Version 1.10.0
 
 A small window: choose an article, convert it, read what happened.
 Works on Windows and macOS. Nothing to install beyond the app itself.
@@ -1488,6 +1488,106 @@ class HeaderSections(RowEditor):
         data["header"] = self.rows
 
 
+class ArticleGroups(RowEditor):
+    """Which other articles are shown after each article, and under what."""
+    title_text = "Groups after each article"
+    intro = ("Every article on the site can end with groups of others, chosen when "
+             "the page is opened. They appear in this order, and no article is shown "
+             "twice. A group with nothing to show is left out. Saving gives you the "
+             "script to paste into Squarespace: a change here reaches the site only "
+             "when that is pasted.")
+    add_label = "Add a group"
+    columns = (("heading", "Heading", 210), ("kind", "Shows", 300),
+               ("count", "How many", 80), ("alone", "If no series", 85),
+               ("on", "Shown", 60))
+    built_in = frozenset()
+    movable = True
+
+    def __init__(self, parent, groups, tags, on_save):
+        self.known = [t["name"] for t in tags]
+        super().__init__(parent, groups, on_save)
+
+    def build_form(self):
+        self.heading, self.kind, self.tag = tk.StringVar(), tk.StringVar(), tk.StringVar()
+        self.count, self.alone = tk.StringVar(), tk.StringVar()
+        self.on = tk.BooleanVar()
+        self.first = self.field("Heading", self.heading)
+        self.pick("Shows", self.kind, list(core.GROUP_KINDS.values()),
+                  state="readonly").bind("<<ComboboxSelected>>", self.sync)
+        self.tag_box = self.pick("Which tag", self.tag, self.known)
+        self.field("How many", self.count, "in an article that is in a series", width=6)
+        self.alone_entry = self.field(
+            "If no series", self.alone,
+            "in an article that is not in one; 0 leaves the group out", width=6)
+        self.tick("Show this group", self.on)
+
+    def pick(self, label, var, values, **more):
+        row = tk.Frame(self.form)
+        row.pack(fill="x", pady=2)
+        tk.Label(row, text=label, width=20, anchor="w").pack(side="left")
+        box = ttk.Combobox(row, textvariable=var, values=values, width=46, **more)
+        box.pack(side="left")
+        return box
+
+    def chosen(self):
+        return next((k for k, text in core.GROUP_KINDS.items()
+                     if text == self.kind.get()), "topic")
+
+    def sync(self, _event=None):
+        """Only what this kind of group uses can be filled in."""
+        kind = self.chosen()
+        self.tag_box.configure(state="normal" if kind == "tag" else "disabled")
+        self.alone_entry.configure(
+            state="disabled" if kind in core.SERIES_KINDS else "normal")
+
+    def describe(self, row):
+        shows = core.GROUP_KINDS[row["kind"]]
+        if row["kind"] == "tag":
+            shows = f"articles tagged \u201c{row['tag']}\u201d"
+        return (row["heading"], shows, row["count"],
+                "\u2013" if row["kind"] in core.SERIES_KINDS else row["alone"],
+                "yes" if row["on"] else "no")
+
+    def load(self, row):
+        self.heading.set(row["heading"])
+        self.kind.set(core.GROUP_KINDS[row["kind"]])
+        self.tag.set(row["tag"])
+        self.count.set(str(row["count"]))
+        self.alone.set(str(row["alone"]))
+        self.on.set(row["on"])
+        self.sync()
+
+    def store(self, row):
+        number = lambda var: int(var.get()) if var.get().strip().isdecimal() else 0
+        row.update(heading=self.heading.get().strip(), kind=self.chosen(),
+                   tag=self.tag.get().strip(), count=min(12, number(self.count)),
+                   alone=min(12, number(self.alone)), on=self.on.get())
+
+    def blank(self, id_):
+        return {"id": id_, "on": True, "heading": "", "kind": "topic", "tag": "",
+                "count": 2, "alone": 2}
+
+    def defaults(self):
+        return core.merged_groups(None)
+
+    def problem(self):
+        for row in self.rows:
+            if not row["on"]:
+                continue
+            if not row["heading"]:
+                return row["id"], "Give this group a heading."
+            if row["kind"] == "tag" and not row["tag"]:
+                return row["id"], "Say which tag this group shows."
+            if not row["count"] and (row["kind"] in core.SERIES_KINDS
+                                     or not row["alone"]):
+                return row["id"], ("Say how many articles this group shows, or untick "
+                                   "\u201cShow this group\u201d.")
+        return None
+
+    def write(self, data):
+        data["groups"] = self.rows
+
+
 class OwnCss(tk.Toplevel):
     """CSS of the editor's own, carried at the end of the stylesheet."""
 
@@ -1840,7 +1940,9 @@ class App:
         designer.add_separator()
         designer.add_command(label="Place the pictures\u2026", command=self.place_pictures)
         designer.add_command(label="Build a card\u2026", command=self.build_card)
-        designer.add_command(label="Copy the More in this series script\u2026",
+        designer.add_command(label="Groups after each article\u2026",
+                             command=self.open_groups)
+        designer.add_command(label="Copy the script for those groups\u2026",
                              command=self.show_more_script)
         designer.add_command(label="Metadata for an older article\u2026",
                              command=self.older_articles)
@@ -1871,6 +1973,18 @@ class App:
         TagList(self.root, self.opts["tags"], self.opts["articles_url"],
                 self.preferences_saved)
 
+    def open_groups(self):
+        self.opts = core.options()
+        ArticleGroups(self.root, self.opts["groups"], self.opts["tags"],
+                      self.groups_saved)
+
+    def groups_saved(self):
+        self.opts = core.options()
+        self.say("")
+        self.say("Groups saved. Paste the new script into Squarespace for the "
+                 "change to reach the site.")
+        self.show_more_script()
+
     def open_css(self):
         OwnCss(self.root, self.opts, self.styles_saved)
 
@@ -1892,8 +2006,8 @@ class App:
         if not messagebox.askyesno(
                 "Reset everything",
                 "Put every setting back to the way it comes out of the box?\n\n"
-                "That includes any styles, sections above the code, tags and CSS of "
-                "your own.\n\n"
+                "That includes any styles, sections above the code, groups, tags "
+                "and CSS of your own.\n\n"
                 "The house template is remembered separately and is not affected."):
             return
         data = core.load_settings()
@@ -1924,15 +2038,16 @@ class App:
         CopyWindow(self.root, "Article stylesheet", css, note)
 
     def show_more_script(self):
-        """The site-wide script behind More in this series."""
+        """The site-wide script behind the groups after each article."""
         CopyWindow(
-            self.root, "More in this series", core.more_script(self.opts),
-            "Paste this once, in Squarespace's Settings \u203a Advanced \u203a Code "
-            "Injection, in the Footer box, below anything already there. Every "
-            "article then ends with up to three others: two from its series and one "
-            "that shares a topic. It goes by the tags on each post, so nothing needs "
-            "pasting into the articles. Its look comes from the article stylesheet; "
-            "copy that into Custom CSS again too.")
+            self.root, "The script for the groups after each article",
+            core.more_script(self.opts),
+            "Paste this into Squarespace's Settings \u203a Advanced \u203a Code "
+            "Injection, in the Footer box, below anything already there. If an earlier "
+            "one is there, replace all of it, from its <script> line to its </script> "
+            "line; its second line names this converter. Once is enough for the whole "
+            "site. The groups go by the tags on each post, and their look comes from "
+            "the article stylesheet in Custom CSS.")
 
     def place_pictures(self):
         """Put uploaded pictures into a converted article."""

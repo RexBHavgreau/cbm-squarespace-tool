@@ -1,6 +1,6 @@
 ===============================================================
  CBM ARTICLE CONVERTER - USER GUIDE
- Version 1.9.0
+ Version 1.10.0
 ===============================================================
 
 This turns a finished article into HTML that can be pasted
@@ -431,7 +431,7 @@ Share links on pull quotes do nothing
 
 Every finished file begins with a hidden line:
 
-  <!-- CBM Article Tools, Version 1.9.0 - converted 2026-10-04
+  <!-- CBM Article Tools, Version 1.10.0 - converted 2026-10-04
        10:32 - from: Gurtaev_Water_Baptism.html -->
 
 It never shows on the page. It survives into the Code Block,
@@ -626,33 +626,49 @@ LINKS
   footnote numbers. Share icons are never underlined, and nor
   is a boxed PDF link, since the box already marks it.
 
-MORE IN THIS SERIES
+GROUPS AFTER EACH ARTICLE
 
-  Ends every article with up to three others, chosen when the
-  page is opened, so nothing is kept up by hand:
+  Ends every article with groups of others, chosen when the page
+  is opened, so nothing is kept up by hand. There are two to
+  start with:
 
-    two from its series   the next part and the one before. If
+    More in This Series   the next part and the one before. If
                           the next is not out yet, the two
                           before; for part 1, the two after.
-    one that shares a     the newest with the same topic, from
-    topic                 outside the series.
+    Related Articles      the newest that shares a topic, from
+                          outside the series; up to three when
+                          the article is in no series.
 
-  An article in no series gets up to three that share a topic,
-  under "Related articles". With nothing to show, nothing
-  appears.
+  Designer > Groups after each article is where to change them,
+  add others and put them in order. A group can show:
 
-  To set it up, once for the whole site: Designer > Copy the
-  More in this series script, and paste it into Squarespace
-  under Settings > Advanced > Code Injection, in the Footer
-  box, below what is already there. Then copy the article
-  stylesheet into Custom CSS again. The headings, title size
-  and pictures are set in Article styles; after changing a
-  heading, paste the script again.
+    the next part of its series, and earlier ones
+    its series, from the first part
+    articles that share a topic, or failing that another tag
+    articles tagged with the same book of the Bible
+    articles by the same author
+    articles with one tag of your choosing
+    the newest articles
 
-  It goes by the TAGS on each post. An article without its
-  series tag is not found by the others, and tags must be
-  spelled the same, capitals included. Topics are read from
-  the hidden metadata and the post's categories.
+  "How many" is for an article that is in a series, and "If no
+  series" for one that is not; 0 leaves the group out there. No
+  article is shown twice, and a group with nothing to show is
+  left out, heading and all.
+
+  Saving shows the script to paste into Squarespace, under
+  Settings > Advanced > Code Injection, in the Footer box. Put
+  it below what is already there, or in place of the earlier
+  one. It serves the whole site, and has to be pasted again
+  after each change to the groups. The title size and pictures
+  are set in Article styles, and reach the site with the
+  stylesheet.
+
+  It goes by the TAGS on each post, which must be spelled the
+  same, capitals included. An article without its series tag is
+  not found by the others. For articles by the same author, the
+  author's name must be a tag on them. Topics and books are read
+  from the hidden metadata; without it, the post's categories
+  serve as topics.
 
 METADATA FOR AN OLDER ARTICLE
 

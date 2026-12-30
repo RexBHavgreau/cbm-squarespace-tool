@@ -6,7 +6,7 @@ import re, math, copy, datetime, pathlib, unicodedata, zipfile
 import mammoth
 from bs4 import BeautifulSoup, Tag, NavigableString
 
-VERSION = "1.9.0"
+VERSION = "1.10.0"
 
 # Kept so anything that still asks for a build number gets something sensible.
 BUILD = VERSION
@@ -174,6 +174,44 @@ def merged_header(saved):
             for row in rows]
 
 
+# The groups of other articles after each article. What a group can show:
+GROUP_KINDS = {
+    "next": "the next part of its series, and earlier ones",
+    "series": "its series, from the first part",
+    "topic": "articles that share a topic",
+    "scripture": "articles tagged with the same book of the Bible",
+    "author": "articles by the same author",
+    "tag": "articles with one tag, chosen below",
+    "newest": "the newest articles",
+}
+SERIES_KINDS = ("next", "series")       # nothing to show outside a series
+# "count" is for an article in a series and "alone" for one that is not.
+DEFAULT_GROUPS = [
+    {"id": "series", "on": True, "heading": "More in This Series", "kind": "next",
+     "tag": "", "count": 2, "alone": 0},
+    {"id": "related", "on": True, "heading": "Related Articles", "kind": "topic",
+     "tag": "", "count": 1, "alone": 3},
+]
+
+
+def merged_groups(saved, style=None):
+    """The groups, in order. Until any are saved, the two to start with."""
+    if not isinstance(saved, list):
+        rows = copy.deepcopy(DEFAULT_GROUPS)
+        # Before 1.10.0 the headings were set with the article styles.
+        for row, key, old in ((rows[0], "more_heading", "More in this series"),
+                              (rows[1], "more_other", "Related articles")):
+            text = str((style or {}).get(key) or "").strip()
+            if text and text != old:
+                row["heading"] = text
+        return rows
+    blank = {"on": True, "heading": "", "kind": "topic", "tag": "", "count": 2,
+             "alone": 3}
+    return [{**blank, **row} for row in saved
+            if isinstance(row, dict) and row.get("id")
+            and row.get("kind", "topic") in GROUP_KINDS]
+
+
 def own_block(rule):
     """The name a rule's movable block goes by in the order."""
     return "own:" + rule["id"]
@@ -207,6 +245,7 @@ DEFAULTS = {
     "articles_url": "https://cbm.tmai.org/articles",
     # {"name": ..., "also": [...], "kind": ...}, see settle_tag and tag_choices
     "tags": [],
+    "groups": None,                 # shown after each article, see merged_groups
     "ask_details": True,            # ask for series and topics when converting
     "custom_css": "",               # added to the end of the stylesheet
     "output": "beside",             # beside the original, or a chosen folder
@@ -223,9 +262,10 @@ def options(settings=None):
     settings = settings or load_settings()
     data["style_rules"] = merged_rules(settings.get("style_rules"))
     data["header"] = merged_header(settings.get("header"))
+    data["groups"] = merged_groups(settings.get("groups"), settings.get("style"))
     labels = block_labels(data["style_rules"])
     for key, value in settings.items():
-        if key in ("style_rules", "header"):
+        if key in ("style_rules", "header", "groups"):
             continue
         elif key == "include" and isinstance(value, dict):
             data["include"].update(value)
@@ -356,9 +396,7 @@ STYLE_SCHEMA = [
         ("card_thumb_width", "Picture column", "em", 15),
         ("card_wide_at", "Side by side at or above", "em", 46),
     ]),
-    ("More in this series", [
-        ("more_heading", "Heading", "text", "More in this series"),
-        ("more_other", "Heading, if no series", "text", "Related articles"),
+    ("Groups after the article", [
         ("more_size", "Title size", "em", 1.0),
         ("more_pictures", "Show pictures", "bool", True),
     ]),
@@ -755,10 +793,10 @@ SHARE_SCRIPT = """
 """
 
 MORE_SCRIPT = r"""<script>
-/* CBM Article Converter __VERSION__ - more in this series.
+/* CBM Article Converter __VERSION__ - groups after each article.
    Goes once in Settings > Advanced > Code Injection > Footer. */
 (function () {
-  var HEADING = __HEADING__, OTHER = __OTHER__;
+  var GROUPS = __GROUPS__;
   var home = document.querySelector('.blog-item-content');
   if (!home || document.querySelector('.cbm-more')) { return; }
   var path = location.pathname.replace(/\/+$/, '');
@@ -781,6 +819,8 @@ MORE_SCRIPT = r"""<script>
       id: item.id, title: item.title, url: item.fullUrl, when: item.publishOn || 0,
       image: item.assetUrl || '', tags: item.tags || [],
       topics: (meta.topics || []).concat(item.categories || []),
+      books: (meta.main_scripture || []).concat(meta.scripture || [])
+        .map(function (x) { return String(x).replace(/\s+\d.*$/, ''); }),
       authors: meta.authors || [], series: meta.series || '',
       stem: m ? key(m[1].split(':')[0]) : '', part: parseInt(meta.part || (m && m[2]), 10) || 0
     };
@@ -793,7 +833,16 @@ MORE_SCRIPT = r"""<script>
     });
   }
 
-  /* Every article with a tag or category, remembered for half an hour. */
+  /* Without metadata, the byline says who wrote the article being read. */
+  function byline() {
+    var line = home.querySelector('.cbm-byline');
+    return line ? line.textContent.replace(/^\s*by\s+/i, '')
+      .split(/\s*(?:,|&|\band\b)\s*/i).map(function (x) { return x.trim(); })
+      .filter(Boolean) : [];
+  }
+
+  /* Every article with a tag or category, or the first page of the newest,
+     remembered for half an hour. */
   var zone;
   function list(kind, name) {
     var store = 'cbm-more:' + blog + ':' + kind + ':' + name;
@@ -803,11 +852,12 @@ MORE_SCRIPT = r"""<script>
     } catch (e) {}
     var found = [];
     function page(offset, left) {
-      return read(blog + '?format=json&' + kind + '=' + encodeURIComponent(name) +
+      return read(blog + '?format=json' +
+                  (name ? '&' + kind + '=' + encodeURIComponent(name) : '') +
                   (offset ? '&offset=' + offset : '')).then(function (data) {
         found = found.concat((data.items || []).map(describe));
         var next = data.pagination && data.pagination.nextPageOffset;
-        return next && left ? page(next, left - 1) : found;
+        return next && left && name ? page(next, left - 1) : found;
       });
     }
     return page('', 5).then(function (items) {
@@ -840,14 +890,14 @@ MORE_SCRIPT = r"""<script>
     return a.part && b.part && a.part !== b.part ? a.part - b.part : a.when - b.when;
   }
 
-  /* The next part and the one before. With no next part yet, the two before;
-     with none before, the two that follow. */
-  function neighbours(me, series) {
+  /* The next part, then those before it, nearest first. Where there are too
+     few before, more of those that follow. */
+  function neighbours(me, series, want) {
     var before = series.filter(function (x) { return order(x, me) < 0; }).sort(order);
     var after = series.filter(function (x) { return order(x, me) >= 0; }).sort(order);
-    if (!after.length) { return before.slice(-2).reverse(); }
-    if (!before.length) { return after.slice(0, 2); }
-    return [after[0], before[before.length - 1]];
+    var ahead = Math.max(Math.min(1, after.length), want - before.length);
+    var picked = after.slice(0, ahead);
+    return picked.concat(before.reverse().slice(0, want - picked.length));
   }
 
   function el(tag, name, text) {
@@ -886,63 +936,97 @@ MORE_SCRIPT = r"""<script>
     return box;
   }
 
-  function show(me, series, related) {
-    if (!series.length && !related.length) { return; }
+  function show(groups) {
+    groups = groups.filter(function (g) { return g.items.length; });
+    if (!groups.length) { return; }
     var block = el('div', 'cbm-more');
-    block.appendChild(el('h3', 'cbm-more-heading', series.length ? HEADING : OTHER));
-    var row = el('div', 'cbm-more-row');
-    series.forEach(function (x) {
-      row.appendChild(card(x, order(x, me) >= 0 ? 'Next' : 'Earlier'));
+    groups.forEach(function (g, at) {
+      var title = el('h3', 'cbm-more-heading', g.heading), row = el('div', 'cbm-more-row');
+      if (at) { title.style.marginTop = '2em'; }
+      g.items.forEach(function (x) { row.appendChild(card(x, g.label && g.label(x))); });
+      block.appendChild(title);
+      block.appendChild(row);
     });
-    related.forEach(function (x) {
-      row.appendChild(card(x, series.length ? 'Related' : ''));
-    });
-    block.appendChild(row);
     /* Two early posts carry a hand-made "Next in the Series"; not both. */
     var older = document.getElementById('cbm-next-in-series');
     if (older) { older.remove(); }
     home.appendChild(block);
   }
 
+  function unique(names) {
+    return names.filter(function (t, i, all) { return t && all.indexOf(t) === i; });
+  }
+
   function run() {
     read(path + '?format=json').then(function (data) {
       if (!data.item) { return; }
       zone = data.website && data.website.timeZone;
-      var me = describe(data.item), series = [], related = [];
-      var other = function (x) { return x.id !== me.id; };
+      var me = describe(data.item), series = [], used = [me.id];
+      if (!me.authors.length) { me.authors = byline(); }
       /* The series' own tag first, then any other the article has. */
       var tags = me.tags.filter(function (t) { return !has([me.series], t); });
       if (me.series) { tags.unshift(me.series); }
       var looking = me.series || me.stem
         ? each(tags, 'tag', function (items) {
-            series = items.filter(other).filter(function (x) { return sameSeries(me, x); });
+            series = items.filter(function (x) {
+              return x.id !== me.id && sameSeries(me, x);
+            });
             return series.length > 0;
           })
         : Promise.resolve();
-      return looking.then(function () {
-        var picked = neighbours(me, series);
-        var want = picked.length ? 1 : 3;
-        var take = function (items) {
-          items.filter(other).filter(function (x) {
-            return !sameSeries(me, x) &&
-              !related.some(function (y) { return y.id === x.id; });
-          }).sort(function (a, b) { return b.when - a.when; })
-            .slice(0, want - related.length)
-            .forEach(function (x) { related.push(x); });
-          return related.length >= want;
+
+      function fill(g) {
+        var want = series.length ? g.count : g.alone, out = [];
+        var fresh = function (x) { return used.indexOf(x.id) < 0; };
+        var done = function (label) {
+          out.forEach(function (x) { used.push(x.id); });
+          return { heading: g.heading, items: out, label: label };
         };
-        /* Topics first; then whatever other tags it has, which are the books
-           of the Bible it leans on. Never the series' or an author's name. */
-        var topics = me.topics.filter(function (t, i, all) { return all.indexOf(t) === i; });
-        var rest = me.tags.filter(function (t) {
+        if (!want) { return done(); }
+        if (g.kind === 'next' || g.kind === 'series') {
+          var parts = series.filter(fresh);
+          out = g.kind === 'next' ? neighbours(me, parts, want)
+            : parts.sort(order).slice(0, want);
+          return done(g.kind === 'next' && function (x) {
+            return order(x, me) >= 0 ? 'Next' : 'Earlier';
+          });
+        }
+        var take = function (items) {
+          items.filter(fresh).filter(function (x) {
+            return !(g.kind === 'topic' && sameSeries(me, x)) &&
+              !out.some(function (y) { return y.id === x.id; });
+          }).sort(function (a, b) { return b.when - a.when; })
+            .slice(0, want - out.length)
+            .forEach(function (x) { out.push(x); });
+          return out.length >= want;
+        };
+        var topics = unique(me.topics), names, also = [];
+        if (g.kind === 'newest') { names = ['']; }
+        else if (g.kind === 'tag') { names = also = [g.tag]; }
+        else if (g.kind === 'author') { names = unique(me.authors); }
+        else if (g.kind === 'scripture') {
+          names = me.tags.filter(function (t) { return has(me.books, t); });
+        } else { names = also = topics; }
+        /* When no topic matches, whatever other tags it has. Never the
+           series' or an author's name. */
+        var rest = g.kind !== 'topic' ? [] : me.tags.filter(function (t) {
           return !has(topics, t) && !has([me.series], t) && !has(me.authors, t) &&
             !(me.stem && key(t) && me.stem.indexOf(key(t)) >= 0);
         });
-        return each(topics, 'tag', take)
-          .then(function (done) { return done || each(topics, 'category', take); })
-          .then(function (done) { return done || each(rest, 'tag', take); })
-          .then(function () { show(me, picked, related); });
-      });
+        return each(names, 'tag', take)
+          .then(function (full) { return full || each(also, 'category', take); })
+          .then(function (full) { return full || each(rest, 'tag', take); })
+          .then(function () { return done(); });
+      }
+
+      /* In order, so that no article is shown twice. */
+      return looking.then(function () {
+        return GROUPS.reduce(function (before, g) {
+          return before.then(function (made) {
+            return Promise.resolve(fill(g)).then(function (x) { return made.concat([x]); });
+          });
+        }, Promise.resolve([]));
+      }).then(show);
     }).catch(function () {});       /* an article without it is still fine */
   }
 
@@ -965,11 +1049,13 @@ MORE_SCRIPT = r"""<script>
 def more_script(opts=None):
     """The one script, for the whole site, that ends each article with others."""
     import json
-    v = style_values(opts)
-    quoted = lambda text: json.dumps(str(text)).replace("<", "\\u003c")
+    opts = opts if opts is not None else options()
+    groups = [{key: row[key] for key in ("heading", "kind", "tag", "count", "alone")}
+              for row in opts["groups"] if row["on"]]
+    listed = ",\n    ".join(json.dumps(g, ensure_ascii=False).replace("<", "\\u003c")
+                            for g in groups)
     return (MORE_SCRIPT.replace("__VERSION__", VERSION)
-            .replace("__HEADING__", quoted(v["more_heading"]))
-            .replace("__OTHER__", quoted(v["more_other"])))
+            .replace("__GROUPS__", "[\n    " + listed + "\n  ]"))
 
 
 HEB = re.compile(r'[\u0590-\u05FF\uFB1D-\uFB4F]')

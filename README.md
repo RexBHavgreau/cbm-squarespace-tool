@@ -54,6 +54,14 @@ number.
 
 ## Releases
 
+### 1.10.0
+
+The groups shown after each article can be defined in the app (Designer
+› Groups after each article): their headings, order, what each shows and
+how many. "More in This Series" and "Related Articles" are now separate
+groups. After updating, copy the script and paste it over the earlier
+one in Code Injection. The stylesheet has not changed.
+
 ### 1.9.0
 
 Converting an article asks for its series, part and topics, with lists
