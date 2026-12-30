@@ -64,9 +64,23 @@ Warns when an article is missing something it should have. If no
 paragraph uses the Title, Author, Blurb or Author Bio style, the
 report says so, for the blurb and bio only when Preferences includes
 them. A paragraph that loses its style in Word usually keeps its look,
-so until now the only sign was the piece missing from the page. A
-missing article note is noted but not warned about, since most
-articles have none.
+so until now the only sign was the piece missing from the page.
+
+You decide which styles are looked for and what they become
+(Preferences › Styles and what they become). Any built-in style can be
+renamed, given a different result, or warned about when missing, and
+styles can be added: as an existing element, with a CSS class of their
+own, as a block placed in Preferences, or left out of the article.
+
+An SEO description is printed above the code, from a paragraph in an
+SEO Description style or a line starting "SEO Description:", or the
+blurb if there is neither. Everything above the code can be renamed,
+reordered or switched off, and sections added (Preferences › Above the
+code).
+
+Your own CSS (Designer › Your own CSS) is kept in the app and added to
+the end of the stylesheet, so it survives every fresh paste. **CSS you
+have been keeping below the END line can move there.**
 
 Word's Subtitle style is no longer mistaken for the title. A subtitle
 used to be left in the body with no styling and uncounted in the

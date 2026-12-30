@@ -49,6 +49,138 @@ BLOCK_LABELS = {
     "share": "Share this article",
     "bio": "Author bio",
 }
+# ------------------------------------------------ what each style becomes ---
+# A row per kind of paragraph: the style names it answers to, what is done with
+# it, and whether an article is expected to have one. The editor can change any
+# of these and add more; only the rows that differ are kept in the settings.
+
+ACTIONS = [
+    ("title", "Title, above the code"),
+    ("author", "Author, and the byline"),
+    ("blurb", "Blurb"),
+    ("note", "Article note"),
+    ("author_bio", "Author bio"),
+    ("pull", "Pull quote, alternating sides"),
+    ("pull_left", "Pull quote on the left"),
+    ("pull_right", "Pull quote on the right"),
+    ("verse", "Verse"),
+    ("quote", "Block quotation"),
+    ("h2", "Heading 2"),
+    ("h3", "Heading 3"),
+    ("h4", "Heading 4"),
+    ("body", "Ordinary paragraph"),
+    ("class", "Own CSS class, where it stands"),
+    ("block", "Own CSS class, placed in Preferences"),
+    ("drop", "Leave it out of the article"),
+]
+OWN_CLASS_ACTIONS = ("class", "block")
+
+
+def _rule(id_, names, action, expected=False):
+    return {"id": id_, "names": names, "action": action, "css_class": "",
+            "similar": True, "expected": expected}
+
+
+# In this order: "Author Bio" has to be tried before "Author".
+DEFAULT_RULES = [
+    _rule("title", ["Title"], "title", True),
+    _rule("author_bio", ["Author Bio"], "author_bio", True),
+    _rule("author", ["Author", "Byline"], "author", True),
+    _rule("blurb", ["Blurb", "Deck", "Summary", "Standfirst"], "blurb", True),
+    _rule("note", ["Article Note"], "note"),
+    _rule("pull_left", ["Left Side Bar"], "pull_left"),
+    _rule("pull_right", ["Right Side Bar"], "pull_right"),
+    _rule("pull", ["Side Bar", "Pull Quote"], "pull"),
+    _rule("verse", ["Verse", "Poetry"], "verse"),
+    _rule("quote", ["Block Text", "Block Quote", "Quotation"], "quote"),
+]
+BUILTIN_RULES = {row["id"] for row in DEFAULT_RULES}
+
+# What is printed above the code, in order. Title, author, PDF and profile
+# pages are worked out by the converter; anything else takes the text of a
+# paragraph in one of its styles, or failing that its own text.
+DEFAULT_HEADER = [
+    {"id": "title", "heading": "TITLE", "on": True},
+    {"id": "author", "heading": "AUTHOR", "on": True},
+    {"id": "seo", "heading": "SEO DESCRIPTION", "on": True,
+     "names": ["SEO Description", "Meta Description"], "text": "{blurb}",
+     "limit": 160},
+    {"id": "pdf", "heading": "PDF TO UPLOAD", "on": True},
+    {"id": "profiles", "heading": "PROFILE PAGES NEEDED", "on": True},
+]
+BUILTIN_HEADER = {row["id"] for row in DEFAULT_HEADER}
+COMPUTED_HEADER = {"title", "author", "pdf", "profiles"}
+HEADER_TOKENS = ("title", "author", "blurb", "minutes", "words", "slug")
+
+
+def split_names(text):
+    return [n.strip() for n in str(text).split(",") if n.strip()]
+
+
+def css_class(text, fallback="own"):
+    """A usable class name from whatever was typed, always cbm- prefixed."""
+    name = re.sub(r"[^a-z0-9_-]+", "-", _plain_lower(text)).strip("-")
+    if name in ("", "cbm"):
+        name = fallback
+    return name if name.startswith("cbm-") else "cbm-" + name
+
+
+def _plain_lower(text):
+    text = unicodedata.normalize("NFKD", str(text))
+    return "".join(c for c in text if not unicodedata.combining(c)).lower()
+
+
+def merged_rows(saved, defaults):
+    """The default rows with the saved changes over them, then any added."""
+    saved = [dict(x) for x in saved if isinstance(x, dict) and x.get("id")] \
+        if isinstance(saved, list) else []
+    by_id = {x["id"]: x for x in saved}
+    known = {x["id"] for x in defaults}
+    return ([{**row, **by_id.get(row["id"], {})} for row in copy.deepcopy(defaults)]
+            + [x for x in saved if x["id"] not in known])
+
+
+def merged_rules(saved):
+    blank = _rule("", [], "body")
+    rows = [{**blank, "similar": False, **row}
+            for row in merged_rows(saved, DEFAULT_RULES)]
+    for row in rows:
+        if row["action"] in OWN_CLASS_ACTIONS:
+            row["css_class"] = css_class(
+                row["css_class"] or (row["names"] or ["own"])[0], row["id"])
+    return rows
+
+
+def changed_rules(rows):
+    """Only what differs from the defaults, which is all that is saved."""
+    defaults = {row["id"]: row for row in DEFAULT_RULES}
+    return [row for row in rows if row != defaults.get(row["id"])]
+
+
+def merged_header(saved):
+    """Saved order is kept; anything the settings have not heard of is added."""
+    rows = merged_rows(saved, DEFAULT_HEADER)
+    places = [x.get("id") for x in saved if isinstance(x, dict)] \
+        if isinstance(saved, list) else []
+    rows.sort(key=lambda r: places.index(r["id"]) if r["id"] in places
+              else len(places))
+    return [{"names": [], "text": "", "limit": 0, "on": True, **row}
+            for row in rows]
+
+
+def own_block(rule):
+    """The name a rule's movable block goes by in the order."""
+    return "own:" + rule["id"]
+
+
+def block_labels(rules):
+    labels = dict(BLOCK_LABELS)
+    for rule in rules:
+        if rule["action"] == "block":
+            labels[own_block(rule)] = (rule["names"] or [rule["css_class"]])[0]
+    return labels
+
+
 FIXED_BLOCK = "body"          # always present; may be moved
 PINNED_LAST = "footnotes"     # generated from the body, so nothing follows it
 
@@ -64,6 +196,9 @@ DEFAULTS = {
     # article declares that Squarespace's own Styles menu also controls.
     "heading_align": "none",        # left, center, right, or none
     "words_per_minute": 200,
+    "style_rules": [],              # rows that differ from DEFAULT_RULES
+    "header": [],                   # rows above the code, in order
+    "custom_css": "",               # added to the end of the stylesheet
     "output": "beside",             # beside the original, or a chosen folder
     "output_folder": "",
     "check_at_startup": True,
@@ -75,17 +210,29 @@ def options(settings=None):
     data = dict(DEFAULTS)
     data["include"] = dict(DEFAULTS["include"])
     data["order"] = list(DEFAULTS["order"])
-    for key, value in (settings or load_settings()).items():
-        if key == "include" and isinstance(value, dict):
+    settings = settings or load_settings()
+    data["style_rules"] = merged_rules(settings.get("style_rules"))
+    data["header"] = merged_header(settings.get("header"))
+    labels = block_labels(data["style_rules"])
+    for key, value in settings.items():
+        if key in ("style_rules", "header"):
+            continue
+        elif key == "include" and isinstance(value, dict):
             data["include"].update(value)
         elif key == "order" and isinstance(value, list):
-            known = [b for b in value if b in BLOCK_LABELS]
+            known = [b for b in value if b in labels]
             for b in DEFAULTS["order"]:
                 if b not in known:
                     known.append(b)
             data["order"] = known
         elif key in data:
             data[key] = value
+    # A block of the editor's own starts out just above the article body.
+    for name in labels:
+        if name not in data["order"]:
+            data["order"].insert(data["order"].index(FIXED_BLOCK), name)
+        data["include"].setdefault(name, True)
+    data["include"] = {b: on for b, on in data["include"].items() if b in labels}
     data["include"][FIXED_BLOCK] = True
     return data
 
@@ -93,10 +240,17 @@ def options(settings=None):
 def non_default(opts):
     """The settings that differ from the defaults, for the file's stamp."""
     out = []
-    if opts["order"] != DEFAULTS["order"]:
-        out.append("order=" + ",".join(opts["order"]))
+    built_in = [b for b in opts["order"] if b in BLOCK_LABELS]
+    if built_in != DEFAULTS["order"]:
+        out.append("order=" + ",".join(built_in))
+    rules = len(changed_rules(opts.get("style_rules") or merged_rules(None)))
+    if rules:
+        out.append(f"style rules changed or added={rules}")
+    if (opts.get("custom_css") or "").strip():
+        out.append("own CSS=yes")
     off = [b for b, on in opts["include"].items() if not on and DEFAULTS["include"].get(b)]
-    on = [b for b, v in opts["include"].items() if v and not DEFAULTS["include"].get(b)]
+    on = [b for b, v in opts["include"].items()
+          if v and b in BLOCK_LABELS and not DEFAULTS["include"].get(b)]
     if off:
         out.append("off=" + ",".join(sorted(off)))
     if on:
@@ -221,6 +375,51 @@ def link_color(value, byline=None):
     return "color:inherit !important;"
 
 
+# Offered when writing CSS, so nobody has to remember the names.
+ARTICLE_CLASSES = [
+    ("cbm-blurb", "Blurb"), ("cbm-note", "Article note"), ("cbm-byline", "Byline"),
+    ("cbm-read", "Reading time"), ("cbm-bio", "Author bio"), ("cbm-verse", "Verse"),
+    ("cbm-pullquote", "Pull quote"), ("cbm-pullquote-text", "Pull quote's words"),
+    ("cbm-figure", "Picture"), ("cbm-pdf-link", "PDF link"),
+    ("cbm-share-article", "Share row"), ("cbm-rule", "Hairline rule"),
+    ("cbm-footnotes", "Footnotes"),
+]
+
+
+def css_classes(opts):
+    """Every class an article can carry: the editor's own first."""
+    own, seen = [], set()
+    for rule in opts["style_rules"]:
+        if rule["action"] in OWN_CLASS_ACTIONS and rule["css_class"] not in seen:
+            seen.add(rule["css_class"])
+            own.append((rule["css_class"], ", ".join(rule["names"])))
+    return own + ARTICLE_CLASSES
+
+
+def css_problem(css):
+    """
+    What is wrong with it, or None. Squarespace refuses to save the whole of
+    Custom CSS over one stray brace, so that is caught here.
+    """
+    if CSS_BEGIN[3:18] in css or CSS_END[3:18] in css:
+        return ("It contains the BEGIN or END line of the converter's stylesheet. "
+                "Put only your own rules here.")
+    if "<" in css and re.search(r"</?style", css, re.I):
+        return "Leave out the <style> tags; only the rules belong here."
+    bare = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+    if "/*" in bare:
+        return "A comment is opened with /* and never closed with */."
+    bare = re.sub(r"\"[^\"\n]*\"|'[^'\n]*'", "", bare)
+    depth = 0
+    for c in bare:
+        depth += {"{": 1, "}": -1}.get(c, 0)
+        if depth < 0:
+            return "There is a closing } with no opening { to match it."
+    if depth:
+        return "An opening { is never closed with }."
+    return None
+
+
 def style_values(opts=None):
     """The look settings, with anything unset falling back to the default."""
     opts = opts if opts is not None else options()
@@ -232,21 +431,6 @@ def style_values(opts=None):
     if opts.get("heading_align"):
         values["heading_align"] = opts["heading_align"]
     return values
-
-# Word paragraph styles -> internal roles. Matched loosely: a style called
-# "Verse Block" counts as verse, "Side-Bar" as a pull quote.
-ROLE_PATTERNS = [
-    ("title",      r"(?<!sub)title"),
-    ("author_bio", r"author.?bio"),
-    ("author",     r"author|byline"),
-    ("blurb",      r"blurb|deck|summary|standfirst"),
-    ("note",       r"article.?note"),
-    ("pull_left",  r"left.?side.?bar"),
-    ("pull_right", r"right.?side.?bar"),
-    ("pull",       r"side.?bar|pull.?quote"),
-    ("verse",      r"verse|poetry"),
-    ("quote",      r"block.?text|block.?quote|quotation"),
-]
 
 STYLE = {
     "blurb":   "font-size:1.15em; line-height:1.5;",
@@ -279,7 +463,11 @@ def article_css(opts=None, wrap=True):
     scoped to .cbm-article so none of it can reach the rest of the page,
     and colours are never named: currentColor follows the theme.
     """
+    opts = opts if opts is not None else options()
     v = style_values(opts)
+    # Last, so that it can override anything above it.
+    own = (opts.get("custom_css") or "").strip()
+    own = f"\n/* ---- Your own CSS, from the app -------- */\n{own}\n" if own else ""
     italic = lambda on: "italic" if on else "normal"
     if v["heading_align"] == "none":
         headings = "/* heading alignment left to the site */"
@@ -475,7 +663,7 @@ def article_css(opts=None, wrap=True):
     grid-template-columns:{v['card_thumb_width']}em 1fr; gap:1.6em; align-items:start;
   }}
 }}
-{CSS_END}"""
+{own}{CSS_END}"""
     return f"<style>\n{css}\n</style>" if wrap else css
 
 
@@ -529,12 +717,40 @@ GRK = re.compile(r'[\u0370-\u03FF\u1F00-\u1FFF]')
 LAT = re.compile(r'[A-Za-z]')
 
 
-def role_of(name):
-    """Map a style or class name to an internal role."""
-    n = re.sub(r"[\s_]+", " ", str(name or "")).lower()
-    for role, pattern in ROLE_PATTERNS:
-        if re.search(pattern, n):
-            return role
+def _style_key(name):
+    """Style names compared without case, spaces or punctuation, so the
+    "Side-Bar" InDesign writes is the "Side Bar" in Word."""
+    return re.sub(r"[\W_]+", "", str(name or "")).lower()
+
+
+def role_of(name, opts=None):
+    """
+    Which rule a style or class name falls under: the rule's id, or
+    "head-..." for a paragraph that goes above the code. An exact name always
+    wins; then, for rules that allow it, a name containing one of theirs, so
+    "Verse Block" is verse. Rules the editor added are tried first.
+    """
+    opts = opts or options()
+    rules = opts.get("style_rules") or merged_rules(None)
+    rules = ([r for r in rules if r["id"] not in BUILTIN_RULES]
+             + [r for r in rules if r["id"] in BUILTIN_RULES])
+    # InDesign adds override classes after the style's own.
+    keys = {_style_key(name)} | {_style_key(part) for part in str(name or "").split()
+                                 if "-" in part or "_" in part}
+    for row in opts.get("header") or merged_header(None):
+        if row["on"] and row["id"] not in COMPUTED_HEADER \
+                and keys & {_style_key(n) for n in row["names"]}:
+            return "head-" + row["id"]
+    for rule in rules:
+        if keys & {_style_key(n) for n in rule["names"]}:
+            return rule["id"]
+    whole = _style_key(name)
+    for rule in rules:
+        for wanted in map(_style_key, rule["names"]) if rule["similar"] else ():
+            # A subtitle is not a title.
+            seen = whole if "subtitle" in wanted else whole.replace("subtitle", "|")
+            if wanted and wanted in seen:
+                return rule["id"]
     return None
 
 
@@ -560,7 +776,7 @@ def fragments(text):
 
 # ---------------------------------------------------------------- readers ---
 
-def read_docx(path):
+def read_docx(path, opts=None):
     """
     Word -> HTML, with house styles mapped to marker elements.
 
@@ -568,20 +784,24 @@ def read_docx(path):
     habit is to encode each one as text inside the HTML, which turns a
     one-megabyte photograph into a megabyte of article.
     """
-    rules = [f"p[style-name='Heading {i}'] => h{i}:fresh" for i in range(1, 7)]
-    rules.append("p[style-name='Caption'] => div.cbm-caption:fresh")
+    opts = opts or options()
+    quoted = lambda name: name.replace("\\", "\\\\").replace("'", "\\'")
+    rules = []
     for style in docx_style_names(path):
-        role = role_of(style)
-        if role and "'" not in style:
-            rules.append(f"p[style-name='{style}'] => div.cbm-{role}:fresh")
+        role = role_of(style, opts)
+        if role:
+            rules.append(f"p[style-name='{quoted(style)}'] => div.cbm-{role}:fresh")
     # Word applies a linked style as its "Blurb Char" half when the text is
     # selected without the paragraph mark. It looks identical in Word, so mark
     # the runs and let apply_docx_run_roles decide what the paragraph is.
     for style in docx_style_names(path, "character"):
         base = re.sub(r"\s+(Char|Car)$", "", style)
-        role = role_of(base) if base != style else None
-        if role and "'" not in style:
-            rules.append(f"r[style-name='{style}'] => span.cbm-run-{role}")
+        role = role_of(base, opts) if base != style else None
+        if role:
+            rules.append(f"r[style-name='{quoted(style)}'] => span.cbm-run-{role}")
+    # After the rules above, so that one naming "Heading 2" is obeyed.
+    rules += [f"p[style-name='Heading {i}'] => h{i}:fresh" for i in range(1, 7)]
+    rules.append("p[style-name='Caption'] => div.cbm-caption:fresh")
 
     kept = []
 
@@ -608,6 +828,7 @@ def read_docx(path):
 
 def docx_style_names(path, kind="paragraph"):
     """Every style name of one kind (paragraph or character) in the document."""
+    from html import unescape
     try:
         with zipfile.ZipFile(path) as z:
             xml = z.read("word/styles.xml").decode("utf-8", "replace")
@@ -617,7 +838,7 @@ def docx_style_names(path, kind="paragraph"):
     for m in re.finditer(r"<w:style\b[^>]*w:type=\"%s\"[^>]*>(.*?)</w:style>" % kind, xml, re.S):
         nm = re.search(r'<w:name w:val="([^"]+)"', m.group(1))
         if nm:
-            names.append(nm.group(1))
+            names.append(unescape(nm.group(1)))
     return names
 
 
@@ -648,7 +869,7 @@ def read_indesign(path):
 
 # ------------------------------------------------------------ normalising ---
 
-def apply_indesign_roles(soup, roles):
+def apply_indesign_roles(soup, roles, opts=None):
     """Turn InDesign's meaningless class names into real markup."""
     # No Break first, keeping the span so other classes on it still apply.
     for span in soup.find_all("span"):
@@ -670,12 +891,12 @@ def apply_indesign_roles(soup, roles):
                    "heading-4": "h5"}
     for p in soup.find_all("p"):
         name = " ".join(p.get("class") or []).lower()
+        role = role_of(name, opts)
         hit = next((tag for key, tag in heading_for.items() if key in name), None)
-        if hit:
+        if hit and not role:
             p.name = hit
             del p["class"]
             continue
-        role = role_of(name)
         if role:
             p["data-role"] = role
         if p.has_attr("class"):
@@ -735,6 +956,61 @@ def apply_docx_run_roles(soup):
     return promoted, partial
 
 
+def apply_rules(soup, opts):
+    """
+    Each marked paragraph becomes what its rule says. Those with a part to
+    play later keep a data-role naming it; the rest are finished here.
+    Returns the ids of the rules that were used, and what to report.
+    """
+    rules = {rule["id"]: rule for rule in opts["style_rules"]}
+    used, dropped, log = set(), {}, []
+    for p in soup.find_all("p", attrs={"data-role": True}):
+        rule = rules.get(p["data-role"])
+        if rule is None:
+            continue                       # a caption, or bound for the header
+        used.add(rule["id"])
+        action = rule["action"]
+        if action in ("h2", "h3", "h4"):
+            p.name = action
+            del p["data-role"]
+        elif action == "body":
+            del p["data-role"]
+        elif action in OWN_CLASS_ACTIONS:
+            del p["data-role"]
+            p["data-own"] = rule["id"]
+        elif action == "drop":
+            name = rule["names"][0] if rule["names"] else rule["id"]
+            dropped[name] = dropped.get(name, 0) + 1
+            if has_note(p):
+                log.append(f"WARNING a {name} paragraph left out had a footnote, "
+                           "which is still in the notes")
+            p.decompose()
+        else:
+            p["data-role"] = action
+    for name, count in dropped.items():
+        log.append(f"left out {count} paragraph(s) in the {name} style, as set")
+    return used, log
+
+
+def has_note(p):
+    return any(a.find_parent("sup") for a in p.find_all("a", href=re.compile("^#")))
+
+
+def lift_header_text(soup, opts):
+    """Take out the paragraphs meant for above the code. Returns id -> text."""
+    found, log = {}, []
+    for row in opts["header"]:
+        for p in soup.find_all("p", attrs={"data-role": "head-" + row["id"]}):
+            if has_note(p):
+                log.append(f"WARNING the {row['heading']} paragraph had a footnote, "
+                           "which is still in the notes")
+            for sup in p.find_all("sup"):
+                sup.decompose()
+            found[row["id"]] = (found.get(row["id"], "") + " " + plain(p)).strip()
+            p.decompose()
+    return found, log
+
+
 def tidy(soup):
     """
     Clear out what the exporters leave behind: empty spans, and the anchor
@@ -752,20 +1028,27 @@ def tidy(soup):
             p.decompose()
 
 
-def label_front_matter(soup):
-    """Recognise 'Title:', 'Author:' and 'Blurb:' labels before the first heading."""
+def label_front_matter(soup, opts):
+    """Recognise 'Title:', 'Author:' and 'Blurb:' labels before the first
+    heading, and the names of anything else wanted above the code."""
+    labels = {"title": "title", "author": "author", "author bio": "author_bio",
+              "blurb": "blurb"}
+    for row in opts["header"]:
+        if row["on"] and row["id"] not in COMPUTED_HEADER:
+            for name in row["names"]:
+                labels.setdefault(name.lower(), "head-" + row["id"])
+    pattern = re.compile(r"(?i)^(%s)\s*:\s*(.*)$" % "|".join(
+        re.escape(n) for n in sorted(labels, key=len, reverse=True)))
     for p in soup.find_all("p"):
         if p.find_previous(["h1", "h2", "h3", "h4", "h5", "h6"]):
             break
-        if p.has_attr("data-role"):
+        if p.has_attr("data-role") or p.has_attr("data-own"):
             continue
         text = plain(p)
-        m = re.match(r"(?i)^(title|author bio|author|blurb)\s*:\s*(.*)$", text)
+        m = pattern.match(text)
         if not m:
             continue
-        role = {"title": "title", "author": "author",
-                "author bio": "author_bio", "blurb": "blurb"}[m.group(1).lower()]
-        p["data-role"] = role
+        p["data-role"] = labels[m.group(1).lower()]
         p.clear()
         p.append(NavigableString(m.group(2)))
 
@@ -1255,6 +1538,16 @@ def assemble(soup, opts, pdf_file=None):
         el.name = "blockquote"
         del el["data-role"]
 
+    own = {}
+    for row in opts["style_rules"]:
+        if row["action"] in OWN_CLASS_ACTIONS:
+            els = soup.find_all("p", attrs={"data-own": row["id"]})
+            for el in els:
+                el["class"] = [row["css_class"]]
+                del el["data-own"]
+            if row["action"] == "block":
+                own[own_block(row)] = els
+
     words, minutes = reading_minutes(soup, opts.get("words_per_minute", 200))
 
     # Collect the movable blocks out of the flow.
@@ -1267,6 +1560,9 @@ def assemble(soup, opts, pdf_file=None):
             blocks["pdf"] = [made[0]]
             meta["pdf"] = made[1]
     blocks["blurb"] = [el.extract() for el in soup.find_all("p", class_="cbm-blurb")]
+    meta["blurb"] = " ".join(plain(el) for el in blocks["blurb"])
+    for name, els in own.items():
+        blocks[name] = [el.extract() for el in els]
     blocks["note"] = [el.extract() for el in soup.find_all("p", class_="cbm-note")]
     bios = soup.find_all("p", attrs={"data-role": "author_bio"})
     for el in bios:
@@ -1309,21 +1605,94 @@ def assemble(soup, opts, pdf_file=None):
     for node in footnotes:
         soup.append(node)
 
-    # What the article should have had but did not. The usual cause is the
-    # style being lost in Word while its look stayed, which nothing on the
-    # page betrays, so it is said plainly here.
-    missing = []
-    if not meta["title"]:
-        missing.append(("Title", "Title style, or a line starting “Title:”"))
-    if not meta["author"]:
-        missing.append(("Author", "Author style, or a line starting “Author:”"))
-    for name, label, style in (("blurb", "Blurb", "Blurb style"),
-                               ("bio", "Author bio", "Author Bio style"),
-                               ("note", "Article note", "Article Note style")):
-        if opts["include"].get(name) and not blocks[name]:
-            missing.append((label, style))
-    meta["missing"] = missing
+    meta["blocks"] = {name for name, nodes in blocks.items() if nodes}
     return meta, words, minutes
+
+
+def missing_styles(opts, used, meta):
+    """
+    What the article should have had but did not. The usual cause is the
+    style being lost in Word while its look stayed, which nothing on the
+    page betrays, so it is said plainly.
+    """
+    found = {rule["action"] for rule in opts["style_rules"] if rule["id"] in used}
+    block_for = {"blurb": "blurb", "note": "note", "author_bio": "bio"}
+    out = []
+    for rule in opts["style_rules"]:
+        action = rule["action"]
+        if not rule["expected"] or not rule["names"]:
+            continue
+        name = rule["names"][0]
+        style = f"{name} style"
+        if action in ("title", "author"):
+            if meta[action]:
+                continue
+            style += f", or a line starting “{action.capitalize()}:”"
+        else:
+            block = own_block(rule) if action == "block" else block_for.get(action)
+            if block and (not opts["include"].get(block) or block in meta["blocks"]):
+                continue
+            shared = action not in OWN_CLASS_ACTIONS + ("body", "drop")
+            if rule["id"] in used or (shared and action in found):
+                continue
+        out.append((name, style))
+    return out
+
+
+RULE_LINE = "----- paste everything below this line into the Code Block -----"
+
+
+def build_header(opts, meta, lifted, words, minutes):
+    """What is printed above the code. Returns (text, lines for the report)."""
+    out, log = "", []
+    values = {"title": meta["title"], "author": meta["author"],
+              "blurb": meta["blurb"], "minutes": str(minutes),
+              "words": str(words), "slug": author_slug(meta["title"])}
+    known = {author_slug(n) for n in (opts.get("known_authors") or [])}
+    base = (opts.get("profile_base") or PROFILE_BASE).rstrip("/")
+    for row in opts["header"]:
+        if not row["on"]:
+            continue
+        kind, heading = row["id"], row["heading"]
+        if kind in ("title", "author"):
+            if meta[kind]:
+                out += f"{heading}\n{meta[kind]}\n\n"
+        elif kind == "pdf":
+            if meta["pdf"]:
+                out += (f"{heading}\n"
+                        f"  {meta['pdf']}\n"
+                        "  Upload through Settings \u203a Files under exactly this\n"
+                        "  name, or the link in the article will be dead.\n\n")
+        elif kind == "profiles":
+            unknown = [n for n in meta["authors"] if author_slug(n) not in known]
+            if unknown:
+                out += (f"{heading}\n"
+                        "The byline links to these. Make each page at exactly this\n"
+                        "address, or the link will be dead.\n")
+                for name in unknown:
+                    out += f"  {name}\n    {base}/{author_slug(name)}\n"
+                out += "\n"
+        else:
+            text = lifted.get(kind, "")
+            if not text:
+                text = re.sub(r"\{(%s)\}" % "|".join(HEADER_TOKENS),
+                              lambda m: values[m.group(1)], row["text"]).strip()
+                if row["names"]:
+                    log.append(
+                        f"{heading}: nothing in the {row['names'][0]} style, so its "
+                        "stand-in text was used" if text else
+                        f"WARNING no {heading}: nothing uses the {row['names'][0]} "
+                        "style, and there is no stand-in text")
+            if not text:
+                continue
+            limit = int(row["limit"] or 0)
+            size = f" ({len(text)} characters)" if limit else ""
+            if limit and len(text) > limit:
+                size = f" ({len(text)} characters, over the {limit} set)"
+                log.append(f"WARNING {heading} is {len(text)} characters; "
+                           f"the limit set is {limit}")
+            out += f"{heading}{size}\n{text}\n\n"
+    return (out + RULE_LINE + "\n\n" if out else ""), log
 
 
 # ------------------------------------------------------------- entry point ---
@@ -1372,7 +1741,7 @@ def convert(path, decide_orphans=None, opts=None, pdf_file=None):
     opts = opts or options()
     log = []
     if path.suffix.lower() == ".docx":
-        html, messages, pictures = read_docx(path)
+        html, messages, pictures = read_docx(path, opts)
         # The reader gives the picture's bytes; the document itself says how
         # big it is shown and whether text wraps round it. Same order, so
         # they line up.
@@ -1382,8 +1751,11 @@ def convert(path, decide_orphans=None, opts=None, pdf_file=None):
         soup = BeautifulSoup(html, "html.parser")
         apply_docx_roles(soup)
         promoted, partial = apply_docx_run_roles(soup)
+        names = {rule["id"]: rule["names"][0].lower()
+                 for rule in opts["style_rules"] if rule["names"]}
+        names.update({"head-" + row["id"]: row["heading"] for row in opts["header"]})
         for role in promoted:
-            name = role.replace("_", " ")
+            name = names.get(role, role)
             log.append(f"{name} was applied to the text rather than the paragraph; "
                        f"treated as {name}")
         for text in partial:
@@ -1400,13 +1772,17 @@ def convert(path, decide_orphans=None, opts=None, pdf_file=None):
             soup = BeautifulSoup(soup.body.decode_contents(), "html.parser")
         log.append("read the InDesign stylesheet" if css_found
                    else "WARNING no stylesheet found; italics may be lost")
-        apply_indesign_roles(soup, roles)
+        apply_indesign_roles(soup, roles, opts)
 
     for tag in soup(["script", "style", "link", "meta"]):
         tag.decompose()
     tidy(soup)
 
-    label_front_matter(soup)
+    used, notes = apply_rules(soup, opts)
+    log += notes
+    label_front_matter(soup, opts)
+    lifted, notes = lift_header_text(soup, opts)
+    log += notes
     fix_self_links(soup)
 
     figures, missing_alt = build_figures(soup, pictures)
@@ -1441,35 +1817,10 @@ def convert(path, decide_orphans=None, opts=None, pdf_file=None):
     stamp = (f"<!-- CBM Article Converter {VERSION} - converted "
              f"{datetime.datetime.now():%Y-%m-%d %H:%M} - from: {path.name}"
              f"{settings_note} -->")
-    header = ""
-    if meta.get("title"):
-        header += f"TITLE\n{meta['title']}\n\n"
-    if meta.get("author"):
-        header += f"AUTHOR\n{meta['author']}\n\n"
-    if meta.get("pdf"):
-        header += ("PDF TO UPLOAD\n"
-                   f"  {meta['pdf']}\n"
-                   "  Upload through Settings \u203a Files under exactly this\n"
-                   f"  name, or the link in the article will be dead.\n\n")
-    known = {author_slug(n) for n in (opts.get("known_authors") or [])}
-    base = (opts.get("profile_base") or PROFILE_BASE).rstrip("/")
-    unknown = [n for n in meta.get("authors", []) if author_slug(n) not in known]
-    if unknown:
-        header += "PROFILE PAGES NEEDED\n"
-        header += ("The byline links to these. Make each page at exactly this\n"
-                   "address, or the link will be dead.\n")
-        for name in unknown:
-            header += f"  {name}\n    {base}/{author_slug(name)}\n"
-        header += "\n"
-    if header:
-        header += "----- paste everything below this line into the Code Block -----\n\n"
-
-    for label, style in meta.get("missing", []):
-        if label == "Article note":
-            log.append("no article note (fine unless this article should have "
-                       "one, in the Article Note style)")
-        else:
-            log.append(f"WARNING no {label.lower()} found: nothing uses the {style}")
+    header, notes = build_header(opts, meta, lifted, words, minutes)
+    for name, style in missing_styles(opts, used, meta):
+        log.append(f"WARNING no {name.lower()} found: nothing uses the {style}")
+    log += notes
     log.append(f"{len(quotes)} pull quote(s); {moved} moved into place" if quotes
                else "no pull quotes")
     if figures:
@@ -1635,6 +1986,10 @@ def template_styles(template, settings=None):
         return []
     from html import unescape
     wanted = {w.lower() for w in preferred_styles(settings)}
+    opts = options(settings)
+    becomes = {rule["id"]: dict(ACTIONS)[rule["action"]] for rule in opts["style_rules"]}
+    becomes.update({"head-" + row["id"]: "above the code, as " + row["heading"]
+                    for row in opts["header"]})
     rows = []
     for sid, (name, block) in blocks.items():
         kind = re.search(r'w:type="(\w+)"', block)
@@ -1646,7 +2001,7 @@ def template_styles(template, settings=None):
         # style and come with it, so they are noise in a chooser.
         if re.search(r"\s(Char|Car)$", name):
             continue
-        role = role_of(name)
+        role = role_of(name, opts)
         if kind == "character":
             group = "character"
         elif role:
@@ -1657,7 +2012,7 @@ def template_styles(template, settings=None):
             group = "custom"
         else:
             group = "builtin"
-        rows.append({"id": sid, "name": name, "group": group, "role": role,
+        rows.append({"id": sid, "name": name, "group": group, "role": becomes.get(role),
                      "kind": kind or "paragraph"})
     order = {"recognised": 0, "preferred": 1, "custom": 2,
              "character": 3, "builtin": 4}
@@ -2501,7 +2856,14 @@ def sample_article(opts=None):
     share = "".join(
         f'<a href="#" class="cbm-share-{k}" title="Share">{ICONS[k]}</a>'
         for k in ("x", "fb", "email"))
-    body = SAMPLE_BODY.replace("__CLOCK__", CLOCK).replace("__SHARE__", share)
+    opts = opts if opts is not None else options()
+    from html import escape
+    own = "".join(
+        f'<p class="{r["css_class"]}">A paragraph in your '
+        f'{escape((r["names"] or ["own"])[0])} style.</p>\n'
+        for r in opts["style_rules"] if r["action"] in OWN_CLASS_ACTIONS)
+    body = SAMPLE_BODY.replace("<h4>A lesser", own + "<h4>A lesser")
+    body = body.replace("__CLOCK__", CLOCK).replace("__SHARE__", share)
     body = restore_svg_case(body)
     return ("<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\">"
             "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"

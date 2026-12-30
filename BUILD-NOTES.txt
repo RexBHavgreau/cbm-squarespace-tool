@@ -85,6 +85,12 @@ is based on Quote, so Quote comes with it.
 THE STYLES IT LOOKS FOR
 -----------------------
 
+These are the starting set. An editor can change them in
+Preferences > Styles and what they become; in core.py they are
+DEFAULT_RULES, and what each can become is ACTIONS. The sections
+above the code are DEFAULT_HEADER. Changes are kept in the
+settings file on each computer, so they are not shared.
+
 Needed:
 
     Author Bio      the contributor's biography

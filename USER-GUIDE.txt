@@ -90,6 +90,15 @@ before the first heading:
   Title: The Faulty Hermeneutics of the Assumption
   Author: Joshua Daugereau
 
+An SEO description can be given the same two ways: a paragraph
+in a style named SEO Description, or a line starting
+"SEO Description:". It is lifted out of the article and
+printed above the code.
+
+These are the styles the converter starts out with. Which
+styles it looks for, and what each becomes, can be changed:
+see STYLES AND WHAT THEY BECOME, further down.
+
 Labels are stripped during conversion. Word's Subtitle style
 is not a title; it stays an ordinary paragraph.
 
@@ -171,10 +180,18 @@ At the top of the finished file, above the code, in plain text:
   AUTHOR
   Joshua Daugereau
 
+  SEO DESCRIPTION (71 characters)
+  How one doctrine came to rest on a reading the text does not
+  support.
+
   ----- paste everything below this line into the Code Block -----
 
-Those two are cut out and pasted into Squarespace's own boxes.
+Those are cut out and pasted into Squarespace's own boxes.
 Being above that line, they cannot be pasted in by accident.
+If the article has no SEO description, the blurb is used.
+
+What appears there can be changed: see ABOVE THE CODE, further
+down.
 
 Then the article itself:
 
@@ -294,9 +311,10 @@ You will be given two files per article. Use the .txt.
 
 1. Open the .txt. It opens in Notepad.
 
-2. At the top, above the marked line, are the TITLE and the
-   AUTHOR as plain text. Cut those and paste them into
-   Squarespace's own title and author boxes.
+2. At the top, above the marked line, are the TITLE, AUTHOR
+   and SEO DESCRIPTION as plain text. Cut those and paste
+   them into Squarespace's own boxes: the SEO description
+   goes in the SEO part of the post's settings.
 
 3. Select everything BELOW the marked line and copy it.
 
@@ -355,8 +373,8 @@ Read the report panel first. It says what it did.
   author and author bio. Usually the paragraph lost its style
   in Word but kept its look, so nothing seems wrong until
   now. Click in it, check the Styles pane, reapply the style
-  and convert again. A missing article note is only noted,
-  since most articles have none.
+  and convert again. Which styles are warned about is set in
+  Preferences > Styles and what they become.
 
 "no stylesheet found; italics may be lost"
   An InDesign export without its "-web-resources" folder
@@ -552,6 +570,18 @@ COPY THE ARTICLE STYLESHEET
   The block is marked BEGIN and END. Anything written outside
   those lines is yours and survives a fresh paste.
 
+YOUR OWN CSS
+
+  A place for rules of your own. They are added to the end of
+  the stylesheet, so they override anything before them and
+  come along whenever it is copied. They show in the .html you
+  check and in the preview too. The list at the side names every
+  class an article uses, including your own; double-click one to
+  start a rule for it.
+
+  A missing or stray brace is caught before saving, because
+  Squarespace refuses the whole stylesheet over one.
+
 LINK COLOURS
 
   The byline's author links and the PDF link each have a
@@ -652,6 +682,51 @@ STYLING
   makes pull quotes float without anything set up site-wide.
   Turning it off leaves everything to the site, and heading
   alignment goes with it.
+
+STYLES AND WHAT THEY BECOME
+
+  Preferences > Styles and what they become lists every style
+  the converter looks for. For each one, set:
+
+    Style names    what it answers to; commas between several
+    Becomes        a blurb, pull quote, heading, block quotation
+                   and so on; an ordinary paragraph; or nothing
+                   at all, left out of the article
+    Warn           whether the report warns when there is none
+
+  "Add a style" adds one of your own. Two choices are for
+  styles with a look of their own. Each gives the paragraph a
+  CSS class, to be styled in Designer > Your own CSS:
+
+    where it stands          it keeps its place in the text
+    placed in Preferences    it becomes a block, like the blurb,
+                             to be ordered with the others in
+                             Preferences
+
+  An exact name always wins, so adding "Heading 2" replaces
+  what that style normally does. To have the style copied into
+  authors' files, it must also be in the house template.
+
+ABOVE THE CODE
+
+  Preferences > Above the code lists what is printed at the top
+  of each file, in order. Any of it can be renamed, moved or
+  switched off, and "Add a section" adds more. A section takes
+  its text from:
+
+    a style   a paragraph in that style, or a line before the
+              first heading starting with its name and a colon.
+              It is then left out of the article itself.
+
+    a text    used when no such paragraph is found, or always
+              if no style is named. It can include {title},
+              {author}, {blurb}, {minutes}, {words} and {slug}
+              (the title as a web address), as in
+              "{title} | Center for Biblical Missions".
+
+  A section can also warn when it runs over a length. The SEO
+  description starts at 160 characters, about where search
+  engines cut one short.
 
 WHERE FINISHED FILES GO
 

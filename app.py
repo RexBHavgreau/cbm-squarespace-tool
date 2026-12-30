@@ -5,11 +5,13 @@ Version 1.7.0
 A small window: choose an article, convert it, read what happened.
 Works on Windows and macOS. Nothing to install beyond the app itself.
 """
+import copy
 import pathlib
 import sys
 import threading
 import tkinter as tk
-from tkinter import filedialog, messagebox, scrolledtext
+import uuid
+from tkinter import filedialog, messagebox, scrolledtext, ttk
 
 import core
 
@@ -364,7 +366,7 @@ class StylePicker(tk.Toplevel):
                 var = tk.BooleanVar(value=row["name"] in chosen)
                 label = row["name"]
                 if row["role"]:
-                    label += f"   \u2192 {row['role'].replace('_', ' ')}"
+                    label += f"   \u2192 {row['role']}"
                 tk.Checkbutton(inner, text=label, variable=var, anchor="w"
                                ).pack(fill="x")
                 self.vars[row["name"]] = var
@@ -466,7 +468,7 @@ class Preferences(tk.Toplevel):
 
         body = tk.Frame(self)
         body.pack(fill="x", pady=(8, 0), **pad)
-        self.listbox = tk.Listbox(body, height=6, exportselection=False,
+        self.listbox = tk.Listbox(body, height=10, exportselection=False,
                                   activestyle="none", width=34)
         self.listbox.pack(side="left")
         buttons = tk.Frame(body)
@@ -478,6 +480,7 @@ class Preferences(tk.Toplevel):
         tk.Button(buttons, text="Include / omit", width=13,
                   command=self.toggle).pack(pady=(12, 2))
 
+        self.labels = core.block_labels(opts["style_rules"])
         self.order = list(opts["order"])
         self.include = dict(opts["include"])
         self.refresh()
@@ -533,7 +536,7 @@ class Preferences(tk.Toplevel):
         self.listbox.delete(0, "end")
         for name in self.order:
             mark = "x" if self.include.get(name) else " "
-            label = core.BLOCK_LABELS[name]
+            label = self.labels[name]
             if name == core.FIXED_BLOCK:
                 label += "   (always included)"
             self.listbox.insert("end", f" [{mark}]  {label}")
@@ -590,8 +593,9 @@ class Preferences(tk.Toplevel):
                 "Reset to defaults",
                 "Put every setting back to the way it comes out of the box?"):
             return
-        self.order = list(core.DEFAULTS["order"])
-        self.include = dict(core.DEFAULTS["include"])
+        # Blocks of the editor's own go back to their starting place.
+        fresh = core.options({"style_rules": self.opts["style_rules"]})
+        self.order, self.include = fresh["order"], fresh["include"]
         self.wpm.set(str(core.DEFAULTS["words_per_minute"]))
         self.output.set(core.DEFAULTS["output"])
         self.folder.set(core.DEFAULTS["output_folder"])
@@ -672,6 +676,415 @@ class ColorChoice:
         else:
             self.mode.set(value if value in ("text", "link", "byline") else "text")
         self.sync()
+
+
+class RowEditor(tk.Toplevel):
+    """
+    A table with a form beneath it for whichever row is selected. The two
+    windows built on it differ only in their columns, fields and checks.
+    """
+    title_text = intro = add_label = ""
+    columns = ()          # (key, heading, width)
+    movable = False
+
+    def __init__(self, parent, rows, on_save):
+        super().__init__(parent)
+        self.rows = copy.deepcopy(rows)          # so that Cancel changes nothing
+        self.on_save, self.current = on_save, None
+        self.title(self.title_text)
+        self.minsize(760, 620)
+        self.transient(parent)
+        self.grab_set()
+        tk.Label(self, text=self.title_text, font=("Helvetica", 13, "bold"),
+                 anchor="w").pack(fill="x", padx=18, pady=(16, 2))
+        tk.Label(self, text=self.intro, anchor="w", justify="left", fg="#666",
+                 wraplength=710).pack(fill="x", padx=18, pady=(0, 8))
+
+        foot = tk.Frame(self)
+        foot.pack(side="bottom", fill="x", padx=18, pady=14)
+        tk.Button(foot, text="Reset to defaults", width=16,
+                  command=self.reset).pack(side="left")
+        tk.Button(foot, text="Cancel", width=9, command=self.destroy).pack(side="right")
+        tk.Button(foot, text="Save", width=9, command=self.save).pack(side="right", padx=8)
+
+        self.form = tk.Frame(self)
+        self.form.pack(side="bottom", fill="x", padx=18, pady=(10, 0))
+        self.build_form()
+
+        buttons = tk.Frame(self)
+        buttons.pack(side="bottom", fill="x", padx=18, pady=(6, 0))
+        tk.Button(buttons, text=self.add_label, command=self.add).pack(side="left")
+        self.remove_btn = tk.Button(buttons, text="Remove", command=self.remove)
+        self.remove_btn.pack(side="left", padx=8)
+        if self.movable:
+            tk.Button(buttons, text="Move up",
+                      command=lambda: self.move(-1)).pack(side="left")
+            tk.Button(buttons, text="Move down",
+                      command=lambda: self.move(1)).pack(side="left", padx=8)
+
+        table = tk.Frame(self)
+        table.pack(fill="both", expand=True, padx=18)
+        self.tree = ttk.Treeview(table, columns=[c[0] for c in self.columns],
+                                 show="headings", height=11, selectmode="browse")
+        for key, heading, width in self.columns:
+            self.tree.heading(key, text=heading, anchor="w")
+            self.tree.column(key, width=width, anchor="w")
+        bar = tk.Scrollbar(table, command=self.tree.yview)
+        self.tree.configure(yscrollcommand=bar.set)
+        bar.pack(side="right", fill="y")
+        self.tree.pack(side="left", fill="both", expand=True)
+        self.tree.bind("<<TreeviewSelect>>", self.selected)
+        self.refresh(self.rows[0]["id"])
+        self.geometry(f"+{parent.winfo_rootx() + 30}+{parent.winfo_rooty() + 20}")
+
+    # -- the form --
+    def field(self, label, var, note="", width=44):
+        row = tk.Frame(self.form)
+        row.pack(fill="x", pady=2)
+        tk.Label(row, text=label, width=20, anchor="w").pack(side="left")
+        entry = tk.Entry(row, textvariable=var, width=width)
+        entry.pack(side="left")
+        if note:
+            tk.Label(row, text=note, fg="#777").pack(side="left", padx=8)
+        return entry
+
+    def tick(self, text, var):
+        box = tk.Checkbutton(self.form, text=text, variable=var, anchor="w")
+        box.pack(fill="x")
+        return box
+
+    # -- the table --
+    def refresh(self, select):
+        self.current = None
+        self.tree.delete(*self.tree.get_children())
+        for row in self.rows:
+            self.tree.insert("", "end", iid=row["id"], values=self.describe(row))
+        self.tree.selection_set(select)
+        self.tree.see(select)
+        self.show(select)
+
+    def row(self, id_):
+        return next(r for r in self.rows if r["id"] == id_)
+
+    def show(self, id_):
+        self.current = id_
+        self.load(self.row(id_))
+        self.remove_btn.configure(
+            state="disabled" if id_ in self.built_in else "normal")
+
+    def commit(self):
+        """What is in the form goes into its row."""
+        if self.current:
+            row = self.row(self.current)
+            self.store(row)
+            self.tree.item(self.current, values=self.describe(row))
+
+    def selected(self, _event=None):
+        chosen = self.tree.selection()
+        if chosen and chosen[0] != self.current:
+            self.commit()
+            self.show(chosen[0])
+
+    def add(self):
+        self.commit()
+        row = self.blank("own-" + uuid.uuid4().hex[:8])
+        self.rows.append(row)
+        self.refresh(row["id"])
+        self.first.focus_set()
+
+    def remove(self):
+        if self.current in self.built_in:
+            return
+        index = self.rows.index(self.row(self.current))
+        del self.rows[index]
+        self.refresh(self.rows[max(0, index - 1)]["id"])
+
+    def move(self, step):
+        self.commit()
+        index = self.rows.index(self.row(self.current))
+        target = index + step
+        if 0 <= target < len(self.rows):
+            self.rows[index], self.rows[target] = self.rows[target], self.rows[index]
+            self.refresh(self.current)
+
+    def reset(self):
+        if messagebox.askyesno(
+                "Reset to defaults",
+                "Put this list back to the way it comes out of the box? "
+                "Anything you added to it is removed.", parent=self):
+            self.rows = self.defaults()
+            self.refresh(self.rows[0]["id"])
+
+    def save(self):
+        self.commit()
+        wrong = self.problem()
+        if wrong:
+            id_, text = wrong
+            self.refresh(id_)
+            messagebox.showwarning("Not quite", text, parent=self)
+            return
+        data = core.load_settings()
+        self.write(data)
+        core.save_settings(data)
+        self.destroy()
+        self.on_save()
+
+
+class StyleRules(RowEditor):
+    """Which Word and InDesign styles are recognised, and what they become."""
+    title_text = "Styles and what they become"
+    intro = ("Each line is a style the converter looks for in an article. Change "
+             "what it answers to, what happens to it, and whether you are warned "
+             "when an article has none, or add styles of your own. An exact name "
+             "always wins, so a line for \u201cHeading 2\u201d replaces what that "
+             "style normally does.")
+    add_label = "Add a style"
+    columns = (("names", "Style", 210), ("becomes", "Becomes", 390),
+               ("expected", "Warn if missing", 120))
+    built_in = core.BUILTIN_RULES
+    LABELS = dict(core.ACTIONS)
+
+    def build_form(self):
+        self.names, self.action = tk.StringVar(), tk.StringVar()
+        self.css = tk.StringVar()
+        self.similar, self.expected = tk.BooleanVar(), tk.BooleanVar()
+        self.first = self.field("Style names", self.names, "commas between several")
+        row = tk.Frame(self.form)
+        row.pack(fill="x", pady=2)
+        tk.Label(row, text="Becomes", width=20, anchor="w").pack(side="left")
+        box = ttk.Combobox(row, textvariable=self.action, state="readonly", width=42,
+                           values=list(self.LABELS.values()))
+        box.pack(side="left")
+        box.bind("<<ComboboxSelected>>", self.sync)
+        self.css_entry = self.field("CSS class", self.css,
+                                    "blank: made from the name")
+        self.tick("Also match longer names containing one of these "
+                  "(\u201cVerse\u201d matches \u201cVerse Block\u201d)", self.similar)
+        self.tick("Warn when an article has none", self.expected)
+
+    def sync(self, _event=None):
+        own = self.chosen_action() in core.OWN_CLASS_ACTIONS
+        self.css_entry.configure(state="normal" if own else "disabled")
+
+    def chosen_action(self):
+        return next(k for k, v in self.LABELS.items() if v == self.action.get())
+
+    def describe(self, row):
+        becomes = self.LABELS[row["action"]]
+        if row["action"] in core.OWN_CLASS_ACTIONS:
+            becomes += f"  ({row['css_class'] or 'class not set'})"
+        return (", ".join(row["names"]) or "(no name yet)", becomes,
+                "yes" if row["expected"] else "")
+
+    def load(self, row):
+        self.names.set(", ".join(row["names"]))
+        self.action.set(self.LABELS[row["action"]])
+        self.css.set(row["css_class"])
+        self.similar.set(row["similar"])
+        self.expected.set(row["expected"])
+        self.sync()
+
+    def store(self, row):
+        names, action = core.split_names(self.names.get()), self.chosen_action()
+        css = ""
+        if action in core.OWN_CLASS_ACTIONS:
+            css = self.css.get().strip()
+            css = core.css_class(css or (names or ["own"])[0], row["id"]) \
+                if css or names else ""
+        row.update(names=names, action=action, css_class=css,
+                   similar=self.similar.get(), expected=self.expected.get())
+
+    def blank(self, id_):
+        return {"id": id_, "names": [], "action": "class", "css_class": "",
+                "similar": False, "expected": False}
+
+    def defaults(self):
+        return core.merged_rules(None)
+
+    def problem(self):
+        taken, theirs = {}, {c for c, _ in core.ARTICLE_CLASSES} | {"cbm-article"}
+        for row in self.rows:
+            if not row["names"] and row["id"] not in self.built_in:
+                return row["id"], "Give this style a name, or remove it."
+            if row["css_class"] in theirs:
+                return row["id"], (f"{row['css_class']} is a class the converter "
+                                   "uses itself. Choose another name.")
+            for name in row["names"]:
+                key = name.lower()
+                if key in taken:
+                    return row["id"], (f"\u201c{name}\u201d is on two lines, so one "
+                                       "would never be used. Take it off one of them.")
+                taken[key] = row["id"]
+        return None
+
+    def write(self, data):
+        data["style_rules"] = core.changed_rules(self.rows)
+
+
+class HeaderSections(RowEditor):
+    """What is printed above the code, for Squarespace's own boxes."""
+    title_text = "Above the code"
+    intro = ("These are printed at the top of each converted file, above the line "
+             "that marks where the code begins, in this order. A section of your own "
+             "takes its text from a paragraph in the style you name, or from a line "
+             "before the first heading that starts with that name and a colon. The "
+             "paragraph is then left out of the article itself.")
+    add_label = "Add a section"
+    columns = (("heading", "Heading", 230), ("source", "Taken from", 340),
+               ("on", "Shown", 70))
+    built_in = core.BUILTIN_HEADER
+    movable = True
+    SOURCES = {"title": "the article's title", "author": "the article's author",
+               "pdf": "the PDF link, when there is one",
+               "profiles": "the byline, when a page is needed"}
+
+    def build_form(self):
+        self.heading, self.names = tk.StringVar(), tk.StringVar()
+        self.text, self.limit = tk.StringVar(), tk.StringVar()
+        self.on = tk.BooleanVar()
+        self.first = self.field("Heading", self.heading)
+        self.names_entry = self.field("From this style", self.names,
+                                      "or a \u201cName:\u201d line")
+        self.text_entry = self.field("If none, use this", self.text,
+                                     "blank: warn instead")
+        tk.Label(self.form, fg="#777", anchor="w", text=(
+            "You can use  " + "  ".join("{%s}" % n for n in core.HEADER_TOKENS)
+            + "  in it. Leave the style blank to always use this text.")
+            ).pack(fill="x")
+        self.limit_entry = self.field("Warn when over", self.limit,
+                                      "characters; 0 for no limit", width=8)
+        self.tick("Show this section", self.on)
+
+    def describe(self, row):
+        source = self.SOURCES.get(row["id"])
+        if source is None:
+            source = " / ".join(
+                ([", ".join(row["names"])] if row["names"] else [])
+                + ([f"\u201c{row['text']}\u201d"] if row["text"] else []))
+        return row["heading"], source, "yes" if row["on"] else "no"
+
+    def load(self, row):
+        self.heading.set(row["heading"])
+        self.names.set(", ".join(row["names"]))
+        self.text.set(row["text"])
+        self.limit.set(str(row["limit"]))
+        self.on.set(row["on"])
+        state = "disabled" if row["id"] in core.COMPUTED_HEADER else "normal"
+        for entry in (self.names_entry, self.text_entry, self.limit_entry):
+            entry.configure(state=state)
+
+    def store(self, row):
+        limit = self.limit.get().strip()
+        row.update(heading=self.heading.get().strip(),
+                   names=core.split_names(self.names.get()),
+                   text=self.text.get().strip(),
+                   limit=int(limit) if limit.isdecimal() else 0, on=self.on.get())
+
+    def blank(self, id_):
+        return {"id": id_, "heading": "NEW SECTION", "names": [], "text": "",
+                "limit": 0, "on": True}
+
+    def defaults(self):
+        return core.merged_header(None)
+
+    def problem(self):
+        for row in self.rows:
+            if not row["heading"]:
+                return row["id"], "Give this section a heading."
+            if row["id"] not in core.COMPUTED_HEADER and row["on"] \
+                    and not row["names"] and not row["text"]:
+                return row["id"], ("Say where this section's text comes from: a style, "
+                                   "some text, or both.")
+        return None
+
+    def write(self, data):
+        data["header"] = self.rows
+
+
+class OwnCss(tk.Toplevel):
+    """CSS of the editor's own, carried at the end of the stylesheet."""
+
+    def __init__(self, parent, opts, on_save):
+        super().__init__(parent)
+        self.on_save = on_save
+        self.title("Your own CSS")
+        self.minsize(820, 560)
+        self.transient(parent)
+        tk.Label(self, text="Your own CSS", font=("Helvetica", 13, "bold"),
+                 anchor="w").pack(fill="x", padx=18, pady=(16, 2))
+        tk.Label(self, anchor="w", justify="left", fg="#666", wraplength=770, text=(
+            "Added to the end of the article stylesheet, so it overrides anything "
+            "before it and comes along with every copy. It also shows in the .html "
+            "you check and in the preview. Double-click a class to start a rule "
+            "for it.")).pack(fill="x", padx=18, pady=(0, 8))
+        foot = tk.Frame(self)
+        foot.pack(side="bottom", fill="x", padx=18, pady=14)
+        tk.Button(foot, text="Preview in browser", width=17,
+                  command=self.preview).pack(side="left")
+        tk.Button(foot, text="Cancel", width=9, command=self.destroy).pack(side="right")
+        tk.Button(foot, text="Save", width=9, command=self.save).pack(side="right", padx=8)
+        side = tk.Frame(self)
+        side.pack(side="right", fill="y", padx=(8, 18))
+        tk.Label(side, text="Classes", anchor="w").pack(fill="x")
+        self.classes = core.css_classes(opts)
+        self.listbox = tk.Listbox(side, width=36, activestyle="none")
+        self.listbox.pack(fill="both", expand=True)
+        for name, label in self.classes:
+            self.listbox.insert("end", f"{label}  (.{name})")
+        self.listbox.bind("<Double-Button-1>", self.insert)
+        self.box = scrolledtext.ScrolledText(self, wrap="none", font="TkFixedFont",
+                                             padx=10, pady=8, undo=True, width=60)
+        self.box.pack(side="left", fill="both", expand=True, padx=(18, 0))
+        self.box.insert("1.0", opts.get("custom_css") or "")
+        self.geometry(f"+{parent.winfo_rootx() + 30}+{parent.winfo_rooty() + 20}")
+
+    def insert(self, _event=None):
+        chosen = self.listbox.curselection()
+        if not chosen:
+            return
+        before = self.box.get("1.0", "end").strip()
+        self.box.insert("end", ("\n" if before else "")
+                        + f".cbm-article .{self.classes[chosen[0]][0]} {{\n  \n}}\n")
+        self.box.mark_set("insert", "end-3l lineend")
+        self.box.see("end")
+        self.box.focus_set()
+
+    def checked(self):
+        css = self.box.get("1.0", "end").strip()
+        wrong = core.css_problem(css)
+        if wrong:
+            messagebox.showwarning(
+                "This CSS has a mistake in it",
+                wrong + "\n\nSquarespace would refuse to save the whole stylesheet.",
+                parent=self)
+            return None
+        return css
+
+    def preview(self):
+        css = self.checked()
+        if css is not None:
+            opts = core.options()
+            opts["custom_css"] = css
+            open_preview(opts)
+
+    def save(self):
+        css = self.checked()
+        if css is None:
+            return
+        data = core.load_settings()
+        data["custom_css"] = css
+        core.save_settings(data)
+        self.destroy()
+        self.on_save()
+
+
+def open_preview(opts):
+    """Write a sample article with these settings and open it."""
+    import tempfile
+    import webbrowser
+    target = pathlib.Path(tempfile.gettempdir()) / "cbm-style-preview.html"
+    target.write_text(core.sample_article(opts), encoding="utf-8")
+    webbrowser.open(target.as_uri())
 
 
 class StylePanel(tk.Toplevel):
@@ -814,18 +1227,12 @@ class StylePanel(tk.Toplevel):
             var.set(core.STYLE_DEFAULTS[key])
 
     def preview(self):
-        """Write a sample article with these settings and open it."""
-        import tempfile
-        import webbrowser
         if not self.colors_valid():
             return
         opts = core.options()
         opts["style"] = self.collect()
         opts["heading_align"] = opts["style"].get("heading_align", "none")
-        page = core.sample_article(opts)
-        target = pathlib.Path(tempfile.gettempdir()) / "cbm-style-preview.html"
-        target.write_text(page, encoding="utf-8")
-        webbrowser.open(target.as_uri())
+        open_preview(opts)
 
     def save(self):
         if not self.colors_valid():
@@ -914,6 +1321,9 @@ class App:
 
         prefs = tk.Menu(bar, tearoff=0)
         prefs.add_command(label="Preferences…", command=self.open_preferences)
+        prefs.add_command(label="Styles and what they become…",
+                          command=self.open_rules)
+        prefs.add_command(label="Above the code…", command=self.open_header)
         prefs.add_separator()
         self.auto_check = tk.BooleanVar(
             value=self.opts.get("check_at_startup", True))
@@ -932,6 +1342,7 @@ class App:
 
         designer = tk.Menu(bar, tearoff=0)
         designer.add_command(label="Article styles\u2026", command=self.open_styles)
+        designer.add_command(label="Your own CSS…", command=self.open_css)
         designer.add_command(label="Copy the article stylesheet\u2026",
                              command=self.show_stylesheet)
         designer.add_separator()
@@ -953,6 +1364,15 @@ class App:
     def open_preferences(self):
         Preferences(self.root, self.opts, self.preferences_saved)
 
+    def open_rules(self):
+        StyleRules(self.root, self.opts["style_rules"], self.preferences_saved)
+
+    def open_header(self):
+        HeaderSections(self.root, self.opts["header"], self.preferences_saved)
+
+    def open_css(self):
+        OwnCss(self.root, self.opts, self.styles_saved)
+
     def preferences_saved(self):
         self.opts = core.options()
         self.say("")
@@ -971,6 +1391,8 @@ class App:
         if not messagebox.askyesno(
                 "Reset everything",
                 "Put every setting back to the way it comes out of the box?\n\n"
+                "That includes any styles, sections above the code and CSS of "
+                "your own.\n\n"
                 "The house template is remembered separately and is not affected."):
             return
         data = core.load_settings()
