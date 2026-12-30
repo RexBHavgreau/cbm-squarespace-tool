@@ -1,6 +1,6 @@
 ===============================================================
  CBM ARTICLE CONVERTER - USER GUIDE
- Version 1.8.0
+ Version 1.9.0
 ===============================================================
 
 This turns a finished article into HTML that can be pasted
@@ -95,8 +95,18 @@ in a style named SEO Description, or a line starting
 "SEO Description:". It is lifted out of the article and
 printed above the code.
 
-Describe the article the same way, with any of these lines
-before the first heading. Readers never see them:
+While converting, the app asks for the article's series, part
+and topics, with lists of the ones already in use to choose
+from. This is the same for Word and InDesign files. If the
+title ends "(pt. 6)", the part is filled in, and the series too
+if its name is in the title. Skip leaves the article as it is.
+To stop being asked, untick Preferences > Ask for series and
+topics when converting.
+
+An author can also state them in the article, with any of these
+lines before the first heading, above or below the title. The
+app then has them filled in when it asks, and takes the lines
+out, so readers never see them:
 
   Type: Article            or Video; Article if left out
   Series: John G. Paton
@@ -421,7 +431,7 @@ Share links on pull quotes do nothing
 
 Every finished file begins with a hidden line:
 
-  <!-- CBM Article Tools, Version 1.8.0 - converted 2026-10-04
+  <!-- CBM Article Tools, Version 1.9.0 - converted 2026-10-04
        10:32 - from: Gurtaev_Water_Baptism.html -->
 
 It never shows on the page. It survives into the Code Block,
@@ -811,6 +821,11 @@ TAGS
     same, as with "Mission" and "Missions"
 
     adds a tag it has never seen, and says so
+
+  "Offered as" says whether a tag is a series, a topic, either
+  or neither, and so which list it is in when converting. The
+  site's categories start as topics, and the rest is learnt as
+  you use them. Set authors' names to "neither".
 
   Start with "Add the site's tags", which brings in every tag
   and category the site has. To change a wording, edit it here:

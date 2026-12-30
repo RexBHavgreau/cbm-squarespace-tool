@@ -6,7 +6,7 @@ import re, math, copy, datetime, pathlib, unicodedata, zipfile
 import mammoth
 from bs4 import BeautifulSoup, Tag, NavigableString
 
-VERSION = "1.8.0"
+VERSION = "1.9.0"
 
 # Kept so anything that still asks for a build number gets something sensible.
 BUILD = VERSION
@@ -205,7 +205,9 @@ DEFAULTS = {
     "style_rules": [],              # rows that differ from DEFAULT_RULES
     "header": [],                   # rows above the code, in order
     "articles_url": "https://cbm.tmai.org/articles",
-    "tags": [],                     # {"name": ..., "also": [...]}, see settle_tag
+    # {"name": ..., "also": [...], "kind": ...}, see settle_tag and tag_choices
+    "tags": [],
+    "ask_details": True,            # ask for series and topics when converting
     "custom_css": "",               # added to the end of the stylesheet
     "output": "beside",             # beside the original, or a chosen folder
     "output_folder": "",
@@ -2070,6 +2072,39 @@ def settle_tag(text, known):
     return text, near
 
 
+def tag_choices(known, kind):
+    """The tags to offer for a series or for a topic. One not yet known to be
+    either is offered for both."""
+    return [row["name"] for row in known
+            if row.get("kind", "") in ("", "both", kind)]
+
+
+def mark_tags(rows, names, kind):
+    """Note, in place, that these are used as a series or as topics."""
+    keys = {_style_key(n) for n in names}
+    for row in rows:
+        if keys & {_style_key(n) for n in [row["name"], *row.get("also", [])]}:
+            now = row.get("kind", "")
+            if not now:
+                row["kind"] = kind
+            elif now not in (kind, "both", "none"):
+                row["kind"] = "both"
+
+
+def suggest_series(title, known):
+    """Series and part, as far as a title like "... John G. Paton (pt. 6)"
+    gives them away. The series is only ever one already on the list."""
+    m = PART_IN_TITLE.match(title or "")
+    if not m:
+        return "", ""
+    words = f" {_plain_lower(m['series'])} "
+    found = [row for row in known if row["name"] in tag_choices(known, "series")
+             and re.search(r"(?<!\w)%s(?!\w)" % re.escape(_plain_lower(row["name"])), words)]
+    # One known to be a series beats one that merely might be.
+    found.sort(key=lambda r: (r.get("kind", "") in ("series", "both"), len(r["name"])))
+    return (found[-1]["name"] if found else ""), m["part"]
+
+
 def add_tags(known, names):
     """The list with any new names added; those already on it are not."""
     rows = copy.deepcopy(known)
@@ -2077,16 +2112,19 @@ def add_tags(known, names):
         name = re.sub(r"\s+", " ", str(name)).strip()
         taken = {_style_key(n) for row in rows for n in [row["name"], *row.get("also", [])]}
         if name and _style_key(name) not in taken:
-            rows.append({"name": name, "also": []})
+            rows.append({"name": name, "also": [], "kind": ""})
     return sorted(rows, key=lambda row: row["name"].lower())
 
 
-def remember_tags(names):
-    """Add to the saved list. Returns the names that were new."""
+def remember_tags(names, series=(), topics=()):
+    """Add to the saved list, and note which are series and which topics.
+    Returns the names that were new."""
     data = load_settings()
     before = data.get("tags") or []
     after = add_tags(before, names)
-    if len(after) != len(before):
+    mark_tags(after, series, "series")
+    mark_tags(after, topics, "topic")
+    if after != before:
         data["tags"] = after
         save_settings(data)
     had = {row["name"] for row in before}
@@ -2094,10 +2132,10 @@ def remember_tags(names):
 
 
 def site_tags(url, timeout=20):
-    """Every tag and category the site's blog has."""
+    """The blog's tags and its categories, as two lists."""
     base = (url if "://" in url else "https://" + url).rstrip("/")
     about = _site_json(base + "?format=json", timeout).get("collection") or {}
-    return list(about.get("tags") or []) + list(about.get("categories") or [])
+    return list(about.get("tags") or []), list(about.get("categories") or [])
 
 
 def describe_article(found, scripture, meta, known=()):
@@ -2133,9 +2171,10 @@ def describe_article(found, scripture, meta, known=()):
     if data["series"]:
         data["series"] = settle(data["series"])
     data["topics"] = list(dict.fromkeys(settle(t) for t in data["topics"]))
-    meta["new_tags"] = new
+    meta.update(new_tags=new, topics=data["topics"],
+                series=[data["series"]] if data["series"] else [])
     if not data["topics"]:
-        log.append("no topic given; add a line starting \u201cTopics:\u201d at the top")
+        log.append("no topic given; other articles cannot be matched to it by topic")
     # Books only: a tag per verse would swamp the site. Those the editor
     # named, or else the few the article leans on most.
     if main:
@@ -2266,10 +2305,14 @@ def tidy_lines(html):
     return html.strip()
 
 
-def convert(path, decide_orphans=None, opts=None, pdf_file=None):
+def convert(path, decide_orphans=None, opts=None, pdf_file=None,
+            decide_details=None):
     """
     Convert one file. decide_orphans(list_of_texts) is called when a pull quote
     matches nothing; return True to proceed without them, False to abandon.
+    decide_details(title, found) is given the series, part, topics and so on
+    that the article itself states; it returns them corrected, or None to
+    leave them.
     Returns (html, meta, log) or (None, meta, log) if abandoned.
     """
     path = pathlib.Path(path)
@@ -2341,6 +2384,8 @@ def convert(path, decide_orphans=None, opts=None, pdf_file=None):
     meta, words, minutes = assemble(soup, opts, pdf_file)
     meta["pictures"] = pictures
     meta["scripture"] = article_scripture(soup)
+    if decide_details:
+        described.update(decide_details(meta["title"], dict(described)) or {})
     metadata, meta["tags"], meta_log = describe_article(
         described, meta["scripture"], meta, opts.get("tags") or [])
     rtl = mark_languages(soup)

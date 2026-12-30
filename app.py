@@ -1,6 +1,6 @@
 """
 CBM Article Converter
-Version 1.8.0
+Version 1.9.0
 
 A small window: choose an article, convert it, read what happened.
 Works on Windows and macOS. Nothing to install beyond the app itself.
@@ -360,9 +360,8 @@ class OlderArticles(tk.Toplevel):
 
     def offer_tags(self):
         """Known tags to pick from, so there is less to type."""
-        names = [t["name"] for t in self.known]
-        self.series_box.configure(values=names)
-        self.add_topic.configure(values=names)
+        self.series_box.configure(values=core.tag_choices(self.known, "series"))
+        self.add_topic.configure(values=core.tag_choices(self.known, "topic"))
         self.add_topic.set("add a topic you have used")
 
     def topic_chosen(self, _event=None):
@@ -413,7 +412,7 @@ class OlderArticles(tk.Toplevel):
         # What the site already uses is the wording to keep to.
         used = [name for e in entries for name in e["tags"] + e["topics"]]
         if used:
-            core.remember_tags(used)
+            core.remember_tags(used, topics=[t for e in entries for t in e["topics"]])
             self.known = core.options()["tags"]
             self.offer_tags()
         self.enable(False)
@@ -477,9 +476,9 @@ class OlderArticles(tk.Toplevel):
     def copy(self, which):
         made = self.made()
         text = ", ".join(made[0]) if which == 0 else made[1]
-        if core.remember_tags(made[2]["new_tags"]):
-            self.known = core.options()["tags"]
-            self.offer_tags()
+        core.remember_tags(made[2]["new_tags"], made[2]["series"], made[2]["topics"])
+        self.known = core.options()["tags"]
+        self.offer_tags()
         self.clipboard_clear()
         self.clipboard_append(text)
         self.note.configure(text="Tags copied." if which == 0 else
@@ -546,6 +545,105 @@ class PdfPrompt(tk.Toplevel):
 
     def done(self, value):
         self.result = value
+        self.destroy()
+
+
+class DetailsPrompt(tk.Toplevel):
+    """
+    The series, part and topics of the article being converted. An InDesign
+    export has nowhere handy to type them, and choosing from the tags already
+    in use keeps their wording the same. Anything the article does state is
+    filled in to begin with. result is None if it is to be left as it was.
+    """
+
+    def __init__(self, parent, article, title, found):
+        super().__init__(parent)
+        self.result = None
+        self.known = core.options()["tags"]
+        self.title("About this article")
+        self.resizable(False, False)
+        self.transient(parent)
+        self.grab_set()
+        tk.Label(self, text=title or pathlib.Path(article).name, anchor="w",
+                 font=("Helvetica", 12, "bold"), wraplength=620,
+                 justify="left").pack(fill="x", padx=18, pady=(16, 2))
+        tk.Label(self, anchor="w", justify="left", fg="#666", wraplength=620, text=(
+            "Stored in the code, where readers never see it, and used for the tags. "
+            "Choose from the lists where you can: other articles are matched to this "
+            "one by the exact wording.")).pack(fill="x", padx=18, pady=(0, 10))
+
+        series, part = core.suggest_series(title, self.known)
+        start = {"series": found.get("series") or series,
+                 "part": found.get("part") or part,
+                 "topics": ", ".join(core.split_names(
+                     (found.get("topics") or "").replace(";", ","))),
+                 "scripture": found.get("scripture") or ""}
+        form = tk.Frame(self)
+        form.pack(fill="x", padx=18)
+        self.vars = {}
+        for row, (key, label, hint) in enumerate((
+                ("series", "Series", "blank if it is not in one"),
+                ("part", "Part", "its number in the series"),
+                ("topics", "Topics", ""),
+                ("scripture", "About a passage", "only if it is, such as Acts 1:8"))):
+            self.vars[key] = tk.StringVar(value=start[key])
+            tk.Label(form, text=label, width=15, anchor="w").grid(row=row, column=0)
+            if key == "series":
+                ttk.Combobox(form, textvariable=self.vars[key], width=42,
+                             values=core.tag_choices(self.known, "series")).grid(
+                                 row=row, column=1, pady=3)
+            else:
+                tk.Entry(form, textvariable=self.vars[key], width=44).grid(
+                    row=row, column=1, pady=3)
+            if key == "topics":
+                self.add_topic = ttk.Combobox(
+                    form, state="readonly", width=26,
+                    values=core.tag_choices(self.known, "topic"))
+                self.add_topic.set("add a topic")
+                self.add_topic.grid(row=row, column=2, padx=8, sticky="w")
+                self.add_topic.bind("<<ComboboxSelected>>", self.topic_chosen)
+            else:
+                tk.Label(form, text=hint, fg="#777").grid(row=row, column=2, padx=8,
+                                                          sticky="w")
+        self.note = tk.Label(self, anchor="w", justify="left", wraplength=620)
+        self.note.pack(fill="x", padx=18, pady=(8, 0))
+        for key in ("series", "topics"):
+            self.vars[key].trace_add("write", self.check)
+        self.check()
+
+        foot = tk.Frame(self)
+        foot.pack(fill="x", padx=18, pady=16)
+        tk.Button(foot, text="Skip", width=10, command=self.destroy).pack(side="left")
+        tk.Button(foot, text="Add to the article", width=18,
+                  command=self.accept).pack(side="right")
+        self.geometry(f"+{parent.winfo_rootx() + 40}+{parent.winfo_rooty() + 60}")
+        self.wait_window(self)
+
+    def topic_chosen(self, _event=None):
+        picked, now = self.add_topic.get(), core.split_names(self.vars["topics"].get())
+        if picked not in now:
+            self.vars["topics"].set(", ".join(now + [picked]))
+        self.add_topic.set("add a topic")
+
+    def check(self, *_args):
+        """Say, while it can still be changed, what a new wording would do."""
+        lines = [] if self.known else [
+            "Your list of tags is empty. Fill it from the site under "
+            "Preferences \u203a Tags."]
+        names = [self.vars["series"].get(), *core.split_names(self.vars["topics"].get())]
+        for name in filter(None, (n.strip() for n in names)):
+            wording, near = core.settle_tag(name, self.known)
+            if near:
+                lines.append(f"\u201c{name}\u201d is close to \u201c{near}\u201d, which is "
+                             "in your list. Is it the same?")
+            elif wording != name:
+                lines.append(f"\u201c{name}\u201d will be written \u201c{wording}\u201d.")
+            elif self.known and wording not in [t["name"] for t in self.known]:
+                lines.append(f"\u201c{name}\u201d is new, and will join your list.")
+        self.note.configure(text="\n".join(lines))
+
+    def accept(self):
+        self.result = {key: var.get().strip() for key, var in self.vars.items()}
         self.destroy()
 
 
@@ -1179,19 +1277,31 @@ class TagList(RowEditor):
              "and the old one is kept beside it, so articles that still use it "
              "come out with the new.")
     add_label = "Add a tag"
-    columns = (("name", "Tag", 330), ("also", "Also written as", 390))
+    columns = (("name", "Tag", 280), ("kind", "Offered as", 130),
+               ("also", "Also written as", 310))
+    kinds = {"both": "series or topic", "series": "series", "topic": "topic",
+             "none": "neither"}
     built_in = frozenset()
 
     def __init__(self, parent, tags, url, on_save):
         self.url = url
         super().__init__(parent, [{"id": uuid.uuid4().hex[:8], "name": t["name"],
-                                   "also": list(t.get("also") or []), "was": t["name"]}
+                                   "also": list(t.get("also") or []), "was": t["name"],
+                                   "kind": t.get("kind", "")}
                                   for t in tags], on_save)
 
     def build_form(self):
         self.name, self.also = tk.StringVar(), tk.StringVar()
         self.first = self.field("Tag", self.name, "exactly as it should appear")
         self.field("Also written as", self.also, "commas between several")
+        self.kind = tk.StringVar()
+        line = tk.Frame(self.form)
+        line.pack(fill="x", pady=2)
+        tk.Label(line, text="Offered as", width=20, anchor="w").pack(side="left")
+        ttk.Combobox(line, textvariable=self.kind, state="readonly", width=18,
+                     values=list(self.kinds.values())).pack(side="left")
+        tk.Label(line, fg="#777", text="  which list it is in when converting; "
+                 "an author's name is neither").pack(side="left")
         row = tk.Frame(self.form)
         row.pack(fill="x", pady=(8, 0))
         self.site_btn = tk.Button(row, text="Add the site's tags",
@@ -1203,11 +1313,13 @@ class TagList(RowEditor):
         self.note.pack(side="left", fill="x", expand=True)
 
     def describe(self, row):
-        return row["name"] or "(no wording yet)", ", ".join(row["also"])
+        return (row["name"] or "(no wording yet)", self.kinds[row["kind"] or "both"],
+                ", ".join(row["also"]))
 
     def load(self, row):
         self.name.set(row["name"])
         self.also.set(", ".join(row["also"]))
+        self.kind.set(self.kinds[row["kind"] or "both"])
 
     def store(self, row):
         name = " ".join(self.name.get().replace(",", " ").split())
@@ -1215,16 +1327,21 @@ class TagList(RowEditor):
         was = row["was"]
         if was and was != name and was not in also:
             also.append(was)
+        kind = next(k for k, text in self.kinds.items() if text == self.kind.get())
+        # Left alone, one not yet known stays so, and is learnt from use.
+        if kind != (row["kind"] or "both"):
+            row["kind"] = kind
         row.update(name=name, also=also)
 
     def blank(self, id_):
-        return {"id": id_, "name": "", "also": [], "was": ""}
+        return {"id": id_, "name": "", "also": [], "was": "", "kind": ""}
 
     def defaults(self):
         return []
 
     def plain(self):
-        return [{"name": r["name"], "also": r["also"]} for r in self.rows]
+        return [{"name": r["name"], "also": r["also"], "kind": r["kind"]}
+                for r in self.rows]
 
     def copy(self):
         self.commit()
@@ -1251,17 +1368,19 @@ class TagList(RowEditor):
                 self.after(100, collect)
                 return
             self.site_btn.configure(state="normal")
-            names, wrong = answer[0]
+            found, wrong = answer[0]
             if wrong:
                 self.note.configure(text="")
                 messagebox.showwarning("Could not read the site", wrong, parent=self)
                 return
             self.commit()
             have = {r["name"] for r in self.rows}
-            new = [t for t in core.add_tags(self.plain(), names)
+            tags, categories = found
+            new = [t for t in core.add_tags(self.plain(), tags + categories)
                    if t["name"] not in have]
             self.rows += [{**t, "id": uuid.uuid4().hex[:8], "was": t["name"]}
                           for t in new]
+            core.mark_tags(self.rows, categories, "topic")
             self.rows.sort(key=lambda r: r["name"].lower())
             self.refresh(self.current or (self.rows[0]["id"] if self.rows else None))
             self.note.configure(text=f"{len(new)} added from the site.")
@@ -1699,6 +1818,10 @@ class App:
         prefs.add_checkbutton(label="Check for updates at startup",
                               variable=self.auto_check,
                               command=self.save_auto_check)
+        self.ask_details_on = tk.BooleanVar(value=self.opts["ask_details"])
+        prefs.add_checkbutton(label="Ask for series and topics when converting",
+                              variable=self.ask_details_on,
+                              command=self.save_ask_details)
         prefs.add_separator()
         prefs.add_command(label="Styles to copy from the template\u2026",
                           command=self.choose_styles)
@@ -1778,6 +1901,7 @@ class App:
         core.save_settings({"template": template} if template else {})
         self.opts = core.options()
         self.auto_check.set(self.opts.get("check_at_startup", True))
+        self.ask_details_on.set(self.opts["ask_details"])
         self.say("")
         self.say("Everything reset to defaults.")
 
@@ -1858,6 +1982,12 @@ class App:
     def save_auto_check(self):
         data = core.load_settings()
         data["check_at_startup"] = bool(self.auto_check.get())
+        core.save_settings(data)
+        self.opts = core.options()
+
+    def save_ask_details(self):
+        data = core.load_settings()
+        data["ask_details"] = bool(self.ask_details_on.get())
         core.save_settings(data)
         self.opts = core.options()
 
@@ -2148,6 +2278,21 @@ class App:
         done.wait()
         return answer.get("value")
 
+    def ask_details(self, article, title, found):
+        """Series, part and topics, unless switched off under Preferences."""
+        answer = {}
+        done = threading.Event()
+
+        def ask():
+            try:
+                answer["value"] = DetailsPrompt(self.root, article, title, found).result
+            finally:
+                done.set()                # or the conversion would wait for ever
+
+        self.root.after(0, ask)
+        done.wait()
+        return answer.get("value")
+
     def ask_orphans(self, texts):
         answer = {}
         done = threading.Event()
@@ -2181,7 +2326,10 @@ class App:
                 pdf = self.ask_pdf(path) if self.opts["include"].get("pdf") else None
                 html, meta, log = core.convert(
                     path, decide_orphans=lambda t: self.ask_orphans(t),
-                    opts=self.opts, pdf_file=pdf)
+                    opts=self.opts, pdf_file=pdf,
+                    decide_details=(lambda title, found, path=path:
+                                    self.ask_details(path, title, found))
+                    if self.opts["ask_details"] else None)
                 for line in log:
                     self.say("    " + line)
                 if html is None:
@@ -2200,10 +2348,11 @@ class App:
                     self.last_output = out_txt
                 if out_html.parent != path.parent:
                     self.say(f"    in {out_html.parent}")
-                new = core.remember_tags(meta.get("new_tags") or [])
+                new = core.remember_tags(meta["new_tags"], meta["series"],
+                                         meta["topics"])
+                self.opts["tags"] = core.options()["tags"]
                 if new:
                     self.say("    added to your list of tags: " + ", ".join(new))
-                    self.opts["tags"] = core.options()["tags"]
                 done += 1
             except Exception as exc:                      # noqa: BLE001
                 self.say(f"    FAILED  {exc}")

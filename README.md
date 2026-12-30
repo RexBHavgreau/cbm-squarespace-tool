@@ -54,6 +54,14 @@ number.
 
 ## Releases
 
+### 1.9.0
+
+Converting an article asks for its series, part and topics, with lists
+of the ones already in use, so an InDesign article no longer needs them
+typed into the layout. What the article states is filled in to begin
+with. The list of tags (Preferences › Tags) now knows a series from a
+topic. The question can be switched off in the Preferences menu.
+
 ### 1.8.0
 
 Stores information about each article invisibly in its code: title,
