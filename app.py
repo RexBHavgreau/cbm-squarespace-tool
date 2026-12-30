@@ -249,30 +249,40 @@ class CardBuilder(tk.Toplevel):
 
 class OlderArticles(tk.Toplevel):
     """
-    The articles already on the site: what each one says about itself, what
-    can be worked out for it, and the tags and hidden block to give it.
+    Metadata for an article already on the site. From its link comes all that
+    can be worked out; the editor corrects or adds the rest, and the tags and
+    the code to paste are made as they type.
     """
 
     def __init__(self, parent, url, say):
         super().__init__(parent)
         self.say, self.entries, self.entry = say, [], None
-        self.title("Articles already on the site")
-        self.minsize(900, 660)
+        self.title("Metadata for an older article")
+        self.list_url = url
+        self.minsize(900, 740)
         self.transient(parent)
-        tk.Label(self, text="Articles already on the site", anchor="w",
+        tk.Label(self, text="Metadata for an older article", anchor="w",
                  font=("Helvetica", 13, "bold")).pack(fill="x", padx=18, pady=(16, 2))
         tk.Label(self, anchor="w", justify="left", fg="#666", wraplength=850, text=(
-            "Reads the published articles and works out what it can. Choose one, "
-            "correct the details, then copy the tags into that post's settings in "
-            "Squarespace. The hidden block is optional: pasted at the very end of the "
-            "article's Code Block, it stores the rest, Scripture included. Nothing "
-            "on the site is changed from here.")).pack(fill="x", padx=18, pady=(0, 8))
+            "Paste the article's link. Its title, author, date, series and Scripture "
+            "are read from the page; correct them or add what is missing. Then paste "
+            "the tags into the post's settings in Squarespace, and the code at the "
+            "very end of the article's Code Block, where readers never see it. "
+            "Nothing on the site is changed from here.")).pack(fill="x", padx=18, pady=(0, 8))
         top = tk.Frame(self)
         top.pack(fill="x", padx=18)
-        self.url = tk.StringVar(value=url)
-        tk.Entry(top, textvariable=self.url, width=52).pack(side="left")
-        self.read_btn = tk.Button(top, text="Read the site", command=self.read)
+        self.url = tk.StringVar()
+        tk.Label(top, text="Article link").pack(side="left", padx=(0, 8))
+        entry = tk.Entry(top, textvariable=self.url, width=48)
+        entry.pack(side="left")
+        entry.bind("<Return>", lambda _e: self.read(self.url.get()))
+        entry.focus_set()
+        self.read_btn = tk.Button(top, text="Get its details",
+                                  command=lambda: self.read(self.url.get()))
         self.read_btn.pack(side="left", padx=8)
+        self.list_btn = tk.Button(top, text="List them all",
+                                  command=lambda: self.read(self.list_url))
+        self.list_btn.pack(side="left", padx=(0, 8))
         self.note = tk.Label(top, fg="#555", anchor="w")
         self.note.pack(side="left", fill="x", expand=True)
 
@@ -281,7 +291,7 @@ class OlderArticles(tk.Toplevel):
         self.tags_btn = tk.Button(foot, text="Copy the tags", width=16,
                                   command=lambda: self.copy(0))
         self.tags_btn.pack(side="left")
-        self.block_btn = tk.Button(foot, text="Copy the hidden block", width=20,
+        self.block_btn = tk.Button(foot, text="Copy the code", width=16,
                                    command=lambda: self.copy(1))
         self.block_btn.pack(side="left", padx=8)
         self.open_btn = tk.Button(foot, text="Open the article", width=16,
@@ -293,6 +303,7 @@ class OlderArticles(tk.Toplevel):
         form.pack(side="bottom", fill="x", padx=18, pady=(8, 0))
         self.vars = {}
         for row, (key, label, hint) in enumerate((
+                ("author", "Author", "commas between several"),
                 ("series", "Series", "the same words for every part"),
                 ("part", "Part", ""),
                 ("topics", "Topics", "commas between several"),
@@ -307,17 +318,20 @@ class OlderArticles(tk.Toplevel):
         self.video = tk.BooleanVar()
         self.video.trace_add("write", self.update_tags)
         tk.Checkbutton(form, text="This is a video", variable=self.video).grid(
-            row=4, column=1, sticky="w")
+            row=5, column=1, sticky="w")
         self.result = tk.Label(form, anchor="w", justify="left", wraplength=850)
-        self.result.grid(row=5, column=0, columnspan=3, sticky="w", pady=(6, 0))
+        self.result.grid(row=6, column=0, columnspan=3, sticky="w", pady=(6, 4))
+        self.code = scrolledtext.ScrolledText(form, height=8, wrap="word", width=100,
+                                              font="TkFixedFont", state="disabled")
+        self.code.grid(row=7, column=0, columnspan=3, sticky="ew")
 
         table = tk.Frame(self)
         table.pack(fill="both", expand=True, padx=18, pady=(8, 0))
         columns = (("title", "Article", 370), ("author", "Author", 150),
                    ("tags", "Tags it has", 170), ("scripture", "Scripture", 70),
-                   ("stored", "Hidden block", 90))
+                   ("stored", "Has the code", 90))
         self.tree = ttk.Treeview(table, columns=[c[0] for c in columns],
-                                 show="headings", height=11, selectmode="browse")
+                                 show="headings", height=6, selectmode="browse")
         for key, heading, width in columns:
             self.tree.heading(key, text=heading, anchor="w")
             self.tree.column(key, width=width, anchor="w")
@@ -333,10 +347,13 @@ class OlderArticles(tk.Toplevel):
         for button in (self.tags_btn, self.block_btn, self.open_btn):
             button.configure(state="normal" if on else "disabled")
 
-    def read(self):
+    def read(self, url):
         """Fetched on a thread; only the window's own loop touches the window."""
-        url, answer = self.url.get().strip(), []
+        answer = []
+        # Whatever was showing is not what was asked for, so it cannot be copied.
+        self.show([])
         self.read_btn.configure(state="disabled")
+        self.list_btn.configure(state="disabled")
         self.note.configure(text="Reading…")
 
         def work():
@@ -352,20 +369,18 @@ class OlderArticles(tk.Toplevel):
                 self.after(100, collect)
                 return
             self.read_btn.configure(state="normal")
-            entries, wrong = answer[0]
+            self.list_btn.configure(state="normal")
+            result, wrong = answer[0]
             if wrong:
                 self.note.configure(text="")
                 messagebox.showwarning("Could not read the site", wrong, parent=self)
                 return
-            data = core.load_settings()
-            data["articles_url"] = url
-            core.save_settings(data)
-            self.show(entries)
+            self.show(*result)
 
         threading.Thread(target=work, daemon=True).start()
         self.after(100, collect)
 
-    def show(self, entries):
+    def show(self, entries, position=None):
         self.entries, self.entry = entries, None
         self.enable(False)
         self.tree.delete(*self.tree.get_children())
@@ -373,10 +388,18 @@ class OlderArticles(tk.Toplevel):
             self.tree.insert("", "end", iid=str(index), values=(
                 e["title"], ", ".join(e["authors"]), ", ".join(e["tags"]) or "none",
                 len(e["scripture"]) or "", "yes" if e["stored"] else ""))
-        bare = sum(not e["tags"] for e in entries)
-        self.note.configure(text=f"{len(entries)} articles, {bare} without tags")
+        bare = sum(not e["tags"] for e in entries if e["takes_tags"])
+        self.note.configure(text=(f"{len(entries)} listed"
+                                  + (f", {bare} without tags" if bare else ""))
+                            if entries else "")
+        self.result.configure(text="")
+        self.code.configure(state="normal")
+        self.code.delete("1.0", "end")
+        self.code.configure(state="disabled")
         if entries:
-            self.tree.selection_set("0")
+            chosen = str(position or 0)
+            self.tree.selection_set(chosen)
+            self.tree.see(chosen)
 
     def selected(self, _event=None):
         chosen = self.tree.selection()
@@ -384,6 +407,8 @@ class OlderArticles(tk.Toplevel):
             return
         self.entry = None                 # so filling the form does not recount
         e = self.entries[int(chosen[0])]
+        self.url.set(e["url"])
+        self.vars["author"].set(", ".join(e["authors"]))
         self.vars["series"].set(e["series"])
         self.vars["part"].set(e["part"])
         self.vars["topics"].set(", ".join(e["topics"]))
@@ -401,8 +426,16 @@ class OlderArticles(tk.Toplevel):
     def update_tags(self, *_args):
         if self.entry is None:
             return
-        tags, _block = self.made()
-        self.result.configure(text="Tags:  " + (", ".join(tags) or "none yet"))
+        tags, block = self.made()
+        takes = self.entry["takes_tags"]
+        self.result.configure(text="Tags:  " + (", ".join(tags) or "none yet")
+                              if takes else "Tags:  Squarespace has none for this "
+                              "kind of page, so only the code applies.")
+        self.tags_btn.configure(state="normal" if takes and tags else "disabled")
+        self.code.configure(state="normal")
+        self.code.delete("1.0", "end")
+        self.code.insert("1.0", block)
+        self.code.configure(state="disabled")
 
     def copy(self, which):
         made = self.made()
@@ -410,7 +443,9 @@ class OlderArticles(tk.Toplevel):
         self.clipboard_clear()
         self.clipboard_append(text)
         self.note.configure(text="Tags copied." if which == 0 else
-                            "Copied. Paste it at the very end of the Code Block.")
+                            "Copied. Replace the one already there."
+                            if self.entry["stored"] else
+                            "Copied. Paste at the end of the Code Block.")
 
     def open_page(self):
         import webbrowser
@@ -1520,7 +1555,7 @@ class App:
         designer.add_separator()
         designer.add_command(label="Place the pictures\u2026", command=self.place_pictures)
         designer.add_command(label="Build a card\u2026", command=self.build_card)
-        designer.add_command(label="Articles already on the site\u2026",
+        designer.add_command(label="Metadata for an older article\u2026",
                              command=self.older_articles)
         bar.add_cascade(label="Designer", menu=designer)
 

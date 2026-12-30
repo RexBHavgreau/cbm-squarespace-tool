@@ -616,26 +616,29 @@ LINKS
   footnote numbers. Share icons are never underlined, and nor
   is a boxed PDF link, since the box already marks it.
 
-ARTICLES ALREADY ON THE SITE
+METADATA FOR AN OLDER ARTICLE
 
-  For giving older articles their series, topics and Scripture
-  without converting them again. "Read the site" lists every
-  published article with its author, tags and the number of
-  Bible references in it, and suggests what is missing. Choose
-  one, correct it, then:
+  Builds the hidden metadata for an article already on the
+  site, without converting it again. Paste the article's link
+  and press "Get its details". The title, author, date, series,
+  part and Scripture are read from the page. Correct anything
+  that is wrong, add topics, and the code is rebuilt as you
+  type. Then:
 
-    Copy the tags           paste them into the post's settings
-                            in Squarespace. The list includes
-                            the tags it already has.
-    Copy the hidden block   optional. Paste it at the very end
-                            of the article's Code Block to
-                            store everything else, including
-                            the Scripture references.
+    Copy the tags    paste them into the post's settings in
+                     Squarespace. The list includes the tags
+                     it already has.
+    Copy the code    paste it at the very end of the article's
+                     Code Block. Readers never see it. If the
+                     article already has one, replace it.
+
+  The rest of the blog is listed below the link, so you can go
+  on to the next article by clicking it. "List them all" does
+  the same without a link.
 
   It only reads the site. Nothing there is changed from here.
-  Read it again afterwards to see what is left to do. The
-  suggested Scripture books are those cited three times or
-  more; the rest are still in the hidden block.
+  The Scripture books suggested as tags are those cited three
+  times or more; every reference is in the code.
 
 BUILD A CARD
 

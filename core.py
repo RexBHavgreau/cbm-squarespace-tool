@@ -3035,31 +3035,62 @@ PART_IN_TITLE = re.compile(
     r"^(?P<series>.+?)[\s,:(\u2013\u2014-]*\b(?:pt|part)\.?\s*(?P<part>\d+)\b", re.I)
 
 
+def _site_json(url, timeout):
+    import json
+    try:
+        return json.loads(_fetch(url, timeout))
+    except json.JSONDecodeError as exc:
+        raise UpdateError("That page did not answer the way a Squarespace page "
+                          "does. Check the link.") from exc
+    except Exception as exc:                                   # noqa: BLE001
+        text = re.sub(r",? or fill the card in by hand| Fill the card in by hand\.",
+                      "", describe_lookup_error(exc))
+        raise UpdateError(text) from exc
+
+
 def site_articles(url, timeout=20):
     """
-    Every published article in the site's blog, with what it already says
-    about itself and what can be worked out: byline, series and part from the
-    title, and the Scripture in its text. Squarespace hands these out twenty
-    at a time.
+    What the site's published articles already say about themselves, and what
+    can be worked out: byline, series and part from the title, the Scripture
+    in the text. Given the link to one article, the rest of its blog is read
+    too, since that is how its series is known.
+    Returns (entries, the position of the linked article or None).
     """
-    import json
     import urllib.parse
+    url = url.strip()
+    if not url:
+        raise UpdateError("Paste the article's link first.")
     parts = urllib.parse.urlsplit(url if "://" in url else "https://" + url)
-    base = urllib.parse.urlunsplit((parts.scheme, parts.netloc,
-                                    parts.path.rstrip("/"), "", ""))
-    items, offset = {}, None
-    for _page in range(50):
-        address = base + "?format=json" + (f"&offset={offset}" if offset else "")
+    site = f"{parts.scheme}://{parts.netloc}"
+    page = _site_json(f"{site}{parts.path.rstrip('/')}?format=json", timeout)
+    linked = page.get("item")
+    items, data = {}, page
+    if linked:
+        base = site + str((page.get("collection") or {}).get("fullUrl") or "")
         try:
-            data = json.loads(_fetch(address, timeout))
-        except Exception as exc:                               # noqa: BLE001
-            raise UpdateError(describe_lookup_error(exc)) from exc
+            data = _site_json(base + "?format=json", timeout)
+        except UpdateError:
+            data = {}                      # the one asked for is still good
+    else:
+        base = site + parts.path.rstrip("/")
+        if not page.get("items"):
+            raise UpdateError("That link is not an article, or a page that "
+                              "lists articles.")
+    for _page in range(50):                # twenty at a time
         for item in data.get("items") or []:
             items[item.get("id") or item.get("fullUrl")] = item
         offset = (data.get("pagination") or {}).get("nextPageOffset")
         if not offset:
             break
-    out = [_site_article(item, f"{parts.scheme}://{parts.netloc}")
+        data = _site_json(f"{base}?format=json&offset={offset}", timeout)
+    position = None
+    if linked:
+        key = linked.get("id") or linked.get("fullUrl")
+        items = items if key in items else {key: linked, **items}
+        items[key] = linked
+        position = list(items).index(key)
+    kind = (page.get("collection") or {}).get("typeName")
+    out = [_site_article(item, site, video=kind == "lessons")
            for item in items.values()]
     # Every part must carry the same series name, letter for letter. If the
     # parts already share a tag no other article has, such as "John G. Paton",
@@ -3079,10 +3110,10 @@ def site_articles(url, timeout=20):
                 else group[0]["stem"].split(":")[0].strip())
         for entry in group:
             entry["series"] = entry["series"] or name
-    return out
+    return out, position
 
 
-def _site_article(item, site):
+def _site_article(item, site, video=False):
     import json
     soup = BeautifulSoup(item.get("body") or "", "html.parser")
     known = {}
@@ -3099,15 +3130,18 @@ def _site_article(item, site):
         split_authors(plain(byline)) if byline is not None else [])
     if not authors and (item.get("author") or {}).get("displayName"):
         authors = [item["author"]["displayName"].strip()]
+    authors = [a.title() if a.isupper() else a for a in authors]
+    published = datetime.datetime.fromtimestamp(
+        item["publishOn"] / 1000, datetime.timezone.utc).strftime("%Y-%m-%d") \
+        if item.get("publishOn") else ""
     m = PART_IN_TITLE.match(title)
     return {
         "title": title, "url": site + (item.get("fullUrl") or ""),
-        "date": _nice_date(datetime.datetime.fromtimestamp(
-            item["publishOn"] / 1000, datetime.timezone.utc).strftime("%Y-%m-%d"))
-        if item.get("publishOn") else "",
+        "published": published,
+        "takes_tags": item.get("tags") is not None,
         "authors": authors, "tags": list(item.get("tags") or []),
         "topics": known.get("topics") or list(item.get("categories") or []),
-        "type": known.get("type") or "article",
+        "type": known.get("type") or ("video" if video else "article"),
         "series": known.get("series") or "",
         "part": known.get("part") or (m.group("part") if m else ""),
         "stem": m.group("series").strip() if m else "",
@@ -3121,7 +3155,10 @@ def describe_older(entry, fields):
     For an article already on the site: its full list of tags, keeping those
     it has, and the hidden block to paste at the end of its code.
     """
-    data, tags, _log = describe_article(fields, entry["scripture"], entry)
+    about = {**entry, "authors": split_authors(fields["author"])
+             if "author" in fields else entry["authors"]}
+    data, tags, _log = describe_article(fields, entry["scripture"], about)
+    data["published"] = entry["published"]
     have = {t.lower() for t in entry["tags"]}
     tags = entry["tags"] + [t for t in tags if t.lower() not in have]
     return tags, metadata_block(data)
