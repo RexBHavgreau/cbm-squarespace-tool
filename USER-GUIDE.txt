@@ -616,6 +616,27 @@ LINKS
   footnote numbers. Share icons are never underlined, and nor
   is a boxed PDF link, since the box already marks it.
 
+ARTICLES ALREADY ON THE SITE
+
+  For giving older articles their series, topics and Scripture
+  without converting them again. "Read the site" lists every
+  published article with its author, tags and the number of
+  Bible references in it, and suggests what is missing. Choose
+  one, correct it, then:
+
+    Copy the tags           paste them into the post's settings
+                            in Squarespace. The list includes
+                            the tags it already has.
+    Copy the hidden block   optional. Paste it at the very end
+                            of the article's Code Block to
+                            store everything else, including
+                            the Scripture references.
+
+  It only reads the site. Nothing there is changed from here.
+  Read it again afterwards to see what is left to do. The
+  suggested Scripture books are those cited three times or
+  more; the rest are still in the hidden block.
+
 BUILD A CARD
 
   Builds the HTML for a link card on an author's profile page,

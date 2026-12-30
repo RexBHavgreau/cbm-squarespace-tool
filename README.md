@@ -62,6 +62,10 @@ type, topics, series and part as labelled lines in the Word document;
 Bible references are found automatically in the text and notes. The
 tags to give the post in Squarespace are printed above the code.
 
+Older articles can catch up (Designer › Articles already on the site).
+It reads the published articles, works out author, series, part and
+Scripture, and gives the tags and hidden block to paste into each.
+
 ### 1.7.0
 
 **Windows only.** The Mac app is no longer built or attached to

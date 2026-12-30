@@ -204,6 +204,7 @@ DEFAULTS = {
     "words_per_minute": 200,
     "style_rules": [],              # rows that differ from DEFAULT_RULES
     "header": [],                   # rows above the code, in order
+    "articles_url": "https://cbm.tmai.org/articles",
     "custom_css": "",               # added to the end of the stylesheet
     "output": "beside",             # beside the original, or a chosen folder
     "output_folder": "",
@@ -1805,7 +1806,8 @@ def describe_article(found, scripture, meta):
             weight[book] = weight.get(book, 0) + count
         books = [b for b in sorted(weight, key=weight.get, reverse=True)
                  if weight[b] >= 3][:3]
-    tags = [kind.capitalize()] + ([data["series"]] if data["series"] else []) \
+    # Everything in the blog is an article, so only the exception is tagged.
+    tags = (["Video"] if kind == "video" else []) + ([data["series"]] if data["series"] else []) \
         + data["topics"] + books
     tags = list(dict.fromkeys(tags))
     if scripture:
@@ -1840,7 +1842,8 @@ def build_header(opts, meta, lifted, words, minutes):
             if meta[kind]:
                 out += f"{heading}\n{meta[kind]}\n\n"
         elif kind == "tags":
-            out += f"{heading}\n{', '.join(meta['tags'])}\n\n"
+            if meta["tags"]:
+                out += f"{heading}\n{', '.join(meta['tags'])}\n\n"
         elif kind == "scripture":
             if meta["scripture"]:
                 by_book = {}
@@ -3024,6 +3027,104 @@ def article_card(entry, first_on_page=True):
     if not first_on_page:
         return card
     return '<div class="cbm-cards">\n' + card + "\n</div>"
+
+
+# ------------------------------------------- articles already on the site ---
+
+PART_IN_TITLE = re.compile(
+    r"^(?P<series>.+?)[\s,:(\u2013\u2014-]*\b(?:pt|part)\.?\s*(?P<part>\d+)\b", re.I)
+
+
+def site_articles(url, timeout=20):
+    """
+    Every published article in the site's blog, with what it already says
+    about itself and what can be worked out: byline, series and part from the
+    title, and the Scripture in its text. Squarespace hands these out twenty
+    at a time.
+    """
+    import json
+    import urllib.parse
+    parts = urllib.parse.urlsplit(url if "://" in url else "https://" + url)
+    base = urllib.parse.urlunsplit((parts.scheme, parts.netloc,
+                                    parts.path.rstrip("/"), "", ""))
+    items, offset = {}, None
+    for _page in range(50):
+        address = base + "?format=json" + (f"&offset={offset}" if offset else "")
+        try:
+            data = json.loads(_fetch(address, timeout))
+        except Exception as exc:                               # noqa: BLE001
+            raise UpdateError(describe_lookup_error(exc)) from exc
+        for item in data.get("items") or []:
+            items[item.get("id") or item.get("fullUrl")] = item
+        offset = (data.get("pagination") or {}).get("nextPageOffset")
+        if not offset:
+            break
+    out = [_site_article(item, f"{parts.scheme}://{parts.netloc}")
+           for item in items.values()]
+    # Every part must carry the same series name, letter for letter. If the
+    # parts already share a tag no other article has, such as "John G. Paton",
+    # that is the name; otherwise it is the title, up to any subtitle.
+    groups = {}
+    for entry in out:
+        if entry["stem"]:
+            groups.setdefault(_style_key(entry["stem"]), []).append(entry)
+    for key, group in groups.items():
+        elsewhere = {tag for e in out if e not in group for tag in e["tags"]}
+        shared = {}
+        for tag in (tag for e in group for tag in e["tags"]):
+            if _style_key(tag) in key and tag not in elsewhere:
+                shared[tag] = shared.get(tag, 0) + 1
+        stored = [e["series"] for e in group if e["series"]]
+        name = (stored[0] if stored else max(shared, key=shared.get) if shared
+                else group[0]["stem"].split(":")[0].strip())
+        for entry in group:
+            entry["series"] = entry["series"] or name
+    return out
+
+
+def _site_article(item, site):
+    import json
+    soup = BeautifulSoup(item.get("body") or "", "html.parser")
+    known = {}
+    block = soup.find("script", class_="cbm-meta")
+    if block is not None:
+        try:
+            known = json.loads(block.string or "")
+        except ValueError:
+            pass
+    title = re.sub(r"\s+", " ", item.get("title") or "").strip()
+    # The site's own author is whoever posted it, so the byline comes first.
+    byline = soup.find(class_="cbm-byline")
+    authors = known.get("authors") or (
+        split_authors(plain(byline)) if byline is not None else [])
+    if not authors and (item.get("author") or {}).get("displayName"):
+        authors = [item["author"]["displayName"].strip()]
+    m = PART_IN_TITLE.match(title)
+    return {
+        "title": title, "url": site + (item.get("fullUrl") or ""),
+        "date": _nice_date(datetime.datetime.fromtimestamp(
+            item["publishOn"] / 1000, datetime.timezone.utc).strftime("%Y-%m-%d"))
+        if item.get("publishOn") else "",
+        "authors": authors, "tags": list(item.get("tags") or []),
+        "topics": known.get("topics") or list(item.get("categories") or []),
+        "type": known.get("type") or "article",
+        "series": known.get("series") or "",
+        "part": known.get("part") or (m.group("part") if m else ""),
+        "stem": m.group("series").strip() if m else "",
+        "main": known.get("main_scripture") or [],
+        "scripture": article_scripture(soup), "stored": bool(known),
+    }
+
+
+def describe_older(entry, fields):
+    """
+    For an article already on the site: its full list of tags, keeping those
+    it has, and the hidden block to paste at the end of its code.
+    """
+    data, tags, _log = describe_article(fields, entry["scripture"], entry)
+    have = {t.lower() for t in entry["tags"]}
+    tags = entry["tags"] + [t for t in tags if t.lower() not in have]
+    return tags, metadata_block(data)
 
 
 SAMPLE_BODY = """<p class="cbm-byline">By <a href="/profile/chris-burnett">Chris Burnett</a> and <a href="/profile/scott-callaham">Scott Callaham</a></p>

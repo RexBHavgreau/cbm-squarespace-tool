@@ -247,6 +247,176 @@ class CardBuilder(tk.Toplevel):
                    core.article_card(entry, first_on_page=self.first_on_page.get()))
 
 
+class OlderArticles(tk.Toplevel):
+    """
+    The articles already on the site: what each one says about itself, what
+    can be worked out for it, and the tags and hidden block to give it.
+    """
+
+    def __init__(self, parent, url, say):
+        super().__init__(parent)
+        self.say, self.entries, self.entry = say, [], None
+        self.title("Articles already on the site")
+        self.minsize(900, 660)
+        self.transient(parent)
+        tk.Label(self, text="Articles already on the site", anchor="w",
+                 font=("Helvetica", 13, "bold")).pack(fill="x", padx=18, pady=(16, 2))
+        tk.Label(self, anchor="w", justify="left", fg="#666", wraplength=850, text=(
+            "Reads the published articles and works out what it can. Choose one, "
+            "correct the details, then copy the tags into that post's settings in "
+            "Squarespace. The hidden block is optional: pasted at the very end of the "
+            "article's Code Block, it stores the rest, Scripture included. Nothing "
+            "on the site is changed from here.")).pack(fill="x", padx=18, pady=(0, 8))
+        top = tk.Frame(self)
+        top.pack(fill="x", padx=18)
+        self.url = tk.StringVar(value=url)
+        tk.Entry(top, textvariable=self.url, width=52).pack(side="left")
+        self.read_btn = tk.Button(top, text="Read the site", command=self.read)
+        self.read_btn.pack(side="left", padx=8)
+        self.note = tk.Label(top, fg="#555", anchor="w")
+        self.note.pack(side="left", fill="x", expand=True)
+
+        foot = tk.Frame(self)
+        foot.pack(side="bottom", fill="x", padx=18, pady=14)
+        self.tags_btn = tk.Button(foot, text="Copy the tags", width=16,
+                                  command=lambda: self.copy(0))
+        self.tags_btn.pack(side="left")
+        self.block_btn = tk.Button(foot, text="Copy the hidden block", width=20,
+                                   command=lambda: self.copy(1))
+        self.block_btn.pack(side="left", padx=8)
+        self.open_btn = tk.Button(foot, text="Open the article", width=16,
+                                  command=self.open_page)
+        self.open_btn.pack(side="left")
+        tk.Button(foot, text="Close", width=9, command=self.destroy).pack(side="right")
+
+        form = tk.Frame(self)
+        form.pack(side="bottom", fill="x", padx=18, pady=(8, 0))
+        self.vars = {}
+        for row, (key, label, hint) in enumerate((
+                ("series", "Series", "the same words for every part"),
+                ("part", "Part", ""),
+                ("topics", "Topics", "commas between several"),
+                ("scripture", "About a passage", "only if it is, such as Acts 1:8"))):
+            self.vars[key] = tk.StringVar()
+            self.vars[key].trace_add("write", self.update_tags)
+            tk.Label(form, text=label, width=16, anchor="w").grid(row=row, column=0)
+            tk.Entry(form, textvariable=self.vars[key], width=52).grid(
+                row=row, column=1, pady=2)
+            tk.Label(form, text=hint, fg="#777").grid(row=row, column=2, padx=8,
+                                                      sticky="w")
+        self.video = tk.BooleanVar()
+        self.video.trace_add("write", self.update_tags)
+        tk.Checkbutton(form, text="This is a video", variable=self.video).grid(
+            row=4, column=1, sticky="w")
+        self.result = tk.Label(form, anchor="w", justify="left", wraplength=850)
+        self.result.grid(row=5, column=0, columnspan=3, sticky="w", pady=(6, 0))
+
+        table = tk.Frame(self)
+        table.pack(fill="both", expand=True, padx=18, pady=(8, 0))
+        columns = (("title", "Article", 370), ("author", "Author", 150),
+                   ("tags", "Tags it has", 170), ("scripture", "Scripture", 70),
+                   ("stored", "Hidden block", 90))
+        self.tree = ttk.Treeview(table, columns=[c[0] for c in columns],
+                                 show="headings", height=11, selectmode="browse")
+        for key, heading, width in columns:
+            self.tree.heading(key, text=heading, anchor="w")
+            self.tree.column(key, width=width, anchor="w")
+        bar = tk.Scrollbar(table, command=self.tree.yview)
+        self.tree.configure(yscrollcommand=bar.set)
+        bar.pack(side="right", fill="y")
+        self.tree.pack(side="left", fill="both", expand=True)
+        self.tree.bind("<<TreeviewSelect>>", self.selected)
+        self.enable(False)
+        self.geometry(f"+{parent.winfo_rootx() + 20}+{parent.winfo_rooty() + 10}")
+
+    def enable(self, on):
+        for button in (self.tags_btn, self.block_btn, self.open_btn):
+            button.configure(state="normal" if on else "disabled")
+
+    def read(self):
+        """Fetched on a thread; only the window's own loop touches the window."""
+        url, answer = self.url.get().strip(), []
+        self.read_btn.configure(state="disabled")
+        self.note.configure(text="Reading…")
+
+        def work():
+            try:
+                answer.append((core.site_articles(url), None))
+            except Exception as exc:                          # noqa: BLE001
+                answer.append((None, str(exc)))
+
+        def collect():
+            if not self.winfo_exists():
+                return
+            if not answer:
+                self.after(100, collect)
+                return
+            self.read_btn.configure(state="normal")
+            entries, wrong = answer[0]
+            if wrong:
+                self.note.configure(text="")
+                messagebox.showwarning("Could not read the site", wrong, parent=self)
+                return
+            data = core.load_settings()
+            data["articles_url"] = url
+            core.save_settings(data)
+            self.show(entries)
+
+        threading.Thread(target=work, daemon=True).start()
+        self.after(100, collect)
+
+    def show(self, entries):
+        self.entries, self.entry = entries, None
+        self.enable(False)
+        self.tree.delete(*self.tree.get_children())
+        for index, e in enumerate(entries):
+            self.tree.insert("", "end", iid=str(index), values=(
+                e["title"], ", ".join(e["authors"]), ", ".join(e["tags"]) or "none",
+                len(e["scripture"]) or "", "yes" if e["stored"] else ""))
+        bare = sum(not e["tags"] for e in entries)
+        self.note.configure(text=f"{len(entries)} articles, {bare} without tags")
+        if entries:
+            self.tree.selection_set("0")
+
+    def selected(self, _event=None):
+        chosen = self.tree.selection()
+        if not chosen:
+            return
+        self.entry = None                 # so filling the form does not recount
+        e = self.entries[int(chosen[0])]
+        self.vars["series"].set(e["series"])
+        self.vars["part"].set(e["part"])
+        self.vars["topics"].set(", ".join(e["topics"]))
+        self.vars["scripture"].set("; ".join(e["main"]))
+        self.video.set(e["type"] == "video")
+        self.entry = e
+        self.enable(True)
+        self.update_tags()
+
+    def made(self):
+        fields = {key: var.get().strip() for key, var in self.vars.items()}
+        fields["type"] = "video" if self.video.get() else "article"
+        return core.describe_older(self.entry, fields)
+
+    def update_tags(self, *_args):
+        if self.entry is None:
+            return
+        tags, _block = self.made()
+        self.result.configure(text="Tags:  " + (", ".join(tags) or "none yet"))
+
+    def copy(self, which):
+        made = self.made()
+        text = ", ".join(made[0]) if which == 0 else made[1]
+        self.clipboard_clear()
+        self.clipboard_append(text)
+        self.note.configure(text="Tags copied." if which == 0 else
+                            "Copied. Paste it at the very end of the Code Block.")
+
+    def open_page(self):
+        import webbrowser
+        webbrowser.open(self.entry["url"])
+
+
 class PdfPrompt(tk.Toplevel):
     """
     Which PDF belongs with this article, if any.
@@ -1350,6 +1520,8 @@ class App:
         designer.add_separator()
         designer.add_command(label="Place the pictures\u2026", command=self.place_pictures)
         designer.add_command(label="Build a card\u2026", command=self.build_card)
+        designer.add_command(label="Articles already on the site\u2026",
+                             command=self.older_articles)
         bar.add_cascade(label="Designer", menu=designer)
 
         helpmenu = tk.Menu(bar, tearoff=0)
@@ -1446,6 +1618,9 @@ class App:
     def build_card(self):
         """A link card for an article, to paste onto a profile page."""
         CardBuilder(self.root, self.say)
+
+    def older_articles(self):
+        OlderArticles(self.root, core.options()["articles_url"], self.say)
 
     def open_guide(self, filename, label):
         path = core.document_path(filename)
