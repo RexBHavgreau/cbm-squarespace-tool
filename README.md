@@ -54,6 +54,14 @@ number.
 
 ## Releases
 
+### 1.8.0
+
+Stores information about each article invisibly in its code: title,
+authors, type, topics, series, part and Scripture. The editor supplies
+type, topics, series and part as labelled lines in the Word document;
+Bible references are found automatically in the text and notes. The
+tags to give the post in Squarespace are printed above the code.
+
 ### 1.7.0
 
 **Windows only.** The Mac app is no longer built or attached to

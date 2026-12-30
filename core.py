@@ -6,7 +6,7 @@ import re, math, copy, datetime, pathlib, unicodedata, zipfile
 import mammoth
 from bs4 import BeautifulSoup, Tag, NavigableString
 
-VERSION = "1.7.0"
+VERSION = "1.8.0"
 
 # Kept so anything that still asks for a build number gets something sensible.
 BUILD = VERSION
@@ -105,11 +105,17 @@ DEFAULT_HEADER = [
     {"id": "seo", "heading": "SEO DESCRIPTION", "on": True,
      "names": ["SEO Description", "Meta Description"], "text": "{blurb}",
      "limit": 160},
+    {"id": "tags", "heading": "TAGS TO SET", "on": True},
+    {"id": "scripture", "heading": "SCRIPTURE FOUND", "on": True},
     {"id": "pdf", "heading": "PDF TO UPLOAD", "on": True},
     {"id": "profiles", "heading": "PROFILE PAGES NEEDED", "on": True},
 ]
 BUILTIN_HEADER = {row["id"] for row in DEFAULT_HEADER}
-COMPUTED_HEADER = {"title", "author", "pdf", "profiles"}
+COMPUTED_HEADER = {"title", "author", "tags", "scripture", "pdf", "profiles"}
+# What the editor says about an article, as a labelled line ("Topics: ...") or
+# a paragraph in a style of that name. Stored in the page, never shown.
+META_FIELDS = {"type": "type", "series": "series", "part": "part",
+               "topic": "topics", "topics": "topics", "scripture": "scripture"}
 HEADER_TOKENS = ("title", "author", "blurb", "minutes", "words", "slug")
 
 
@@ -744,6 +750,8 @@ def role_of(name, opts=None):
     for rule in rules:
         if keys & {_style_key(n) for n in rule["names"]}:
             return rule["id"]
+    for key in keys & set(META_FIELDS):
+        return "meta-" + META_FIELDS[key]
     whole = _style_key(name)
     for rule in rules:
         for wanted in map(_style_key, rule["names"]) if rule["similar"] else ():
@@ -1011,6 +1019,17 @@ def lift_header_text(soup, opts):
     return found, log
 
 
+def lift_metadata(soup):
+    """Take out the lines that describe the article. Returns field -> text."""
+    found = {}
+    for p in soup.find_all("p", attrs={"data-role": re.compile("^meta-")}):
+        field = p["data-role"][5:]
+        joined = "; ".join(x for x in (found.get(field), plain(p)) if x)
+        found[field] = joined
+        p.decompose()
+    return found
+
+
 def tidy(soup):
     """
     Clear out what the exporters leave behind: empty spans, and the anchor
@@ -1037,6 +1056,8 @@ def label_front_matter(soup, opts):
         if row["on"] and row["id"] not in COMPUTED_HEADER:
             for name in row["names"]:
                 labels.setdefault(name.lower(), "head-" + row["id"])
+    for name, field in META_FIELDS.items():
+        labels.setdefault(name, "meta-" + field)
     pattern = re.compile(r"(?i)^(%s)\s*:\s*(.*)$" % "|".join(
         re.escape(n) for n in sorted(labels, key=len, reverse=True)))
     for p in soup.find_all("p"):
@@ -1639,6 +1660,167 @@ def missing_styles(opts, used, meta):
     return out
 
 
+# ------------------------------------------------------------- scripture ---
+# name, chapters, then the abbreviations in common use (SBL, Chicago, Word's
+# own habits), without full stops.
+
+BIBLE = [
+    ("Genesis", 50, "Gen Gn"), ("Exodus", 40, "Exod Exo Ex"), ("Leviticus", 27, "Lev Lv"),
+    ("Numbers", 36, "Num Nm"), ("Deuteronomy", 34, "Deut Dt"), ("Joshua", 24, "Josh Jos"),
+    ("Judges", 21, "Judg Jdg"), ("Ruth", 4, "Ru"), ("1 Samuel", 31, "Sam Sm"),
+    ("2 Samuel", 24, "Sam Sm"), ("1 Kings", 22, "Kgs Kgs Ki"), ("2 Kings", 25, "Kgs Ki"),
+    ("1 Chronicles", 29, "Chron Chr"), ("2 Chronicles", 36, "Chron Chr"), ("Ezra", 10, "Ezr"),
+    ("Nehemiah", 13, "Neh"), ("Esther", 10, "Esth Est"), ("Job", 42, "Jb"),
+    ("Psalms", 150, "Psalm Pss Psa Ps"), ("Proverbs", 31, "Prov Prv Pr"),
+    ("Ecclesiastes", 12, "Eccles Eccl Ecc"),
+    ("Song of Songs", 8, "Song_of_Solomon Canticles Song"), ("Isaiah", 66, "Isa Is"),
+    ("Jeremiah", 52, "Jer"), ("Lamentations", 5, "Lam"), ("Ezekiel", 48, "Ezek Ezk"),
+    ("Daniel", 12, "Dan Dn"), ("Hosea", 14, "Hos"), ("Joel", 3, "Jl"), ("Amos", 9, "Am"),
+    ("Obadiah", 1, "Obad Ob"), ("Jonah", 4, "Jon"), ("Micah", 7, "Mic"), ("Nahum", 3, "Nah"),
+    ("Habakkuk", 3, "Hab"), ("Zephaniah", 3, "Zeph"), ("Haggai", 2, "Hag"),
+    ("Zechariah", 14, "Zech"), ("Malachi", 4, "Mal"), ("Matthew", 28, "Matt Mat Mt"),
+    ("Mark", 16, "Mk"), ("Luke", 24, "Lk"), ("John", 21, "Jn"), ("Acts", 28, "Ac"),
+    ("Romans", 16, "Rom"), ("1 Corinthians", 16, "Cor"), ("2 Corinthians", 13, "Cor"),
+    ("Galatians", 6, "Gal"), ("Ephesians", 6, "Eph"), ("Philippians", 4, "Phil"),
+    ("Colossians", 4, "Col"), ("1 Thessalonians", 5, "Thess Thes"),
+    ("2 Thessalonians", 3, "Thess Thes"), ("1 Timothy", 6, "Tim Tm"),
+    ("2 Timothy", 4, "Tim Tm"), ("Titus", 3, "Tit"), ("Philemon", 1, "Philem Phlm"),
+    ("Hebrews", 13, "Heb"), ("James", 5, "Jas"), ("1 Peter", 5, "Pet Pt"),
+    ("2 Peter", 3, "Pet Pt"), ("1 John", 5, "Jn"), ("2 John", 1, "Jn"), ("3 John", 1, "Jn"),
+    ("Jude", 1, ""), ("Revelation", 22, "Rev Rv"),
+]
+BOOK_ORDER = {name: index for index, (name, _c, _a) in enumerate(BIBLE)}
+BOOK_CHAPTERS = {name: chapters for name, chapters, _a in BIBLE}
+_ORDINALS = {"1": "1|I|First", "2": "2|II|Second", "3": "3|III|Third"}
+
+
+def _bible_patterns():
+    """Pattern for any book name, and spelling -> (book, is it the full name)."""
+    spellings, options_ = {}, []
+    for name, _chapters, short in BIBLE:
+        number, _, stem = name.partition(" ") if name[0].isdigit() else ("", "", name)
+        for index, word in enumerate([stem] + short.split()):
+            word = word.replace("_", " ")
+            full = index == 0 or word in ("Psalm", "Song of Solomon")
+            for prefix in (_ORDINALS[number].split("|") if number else [""]):
+                spellings[(prefix + " " + word).strip()] = (name, full)
+    for spelling in sorted(spellings, key=len, reverse=True):
+        options_.append(re.escape(spelling).replace("\\ ", r"\s*" if spelling[0].isdigit()
+                                                    else r"\s+"))
+    return "|".join(options_), {re.sub(r"\s+", "", k): v for k, v in spellings.items()}
+
+
+_BOOKS, _SPELLINGS = _bible_patterns()
+_DASH = "[-\u2010-\u2014]"
+# "2:38", "2:38-41", "1:1-2:3", "2:38, 41", or a chapter alone. A number that
+# begins the next book ("1 John") is never taken for a verse.
+_NOT_BOOK = r"(?!\d)(?!\s*(?:%s)\b)" % _BOOKS
+_VERSES = (r"\d{1,3}(?:\s?%s\s?\d{1,3}(?::\d{1,3})?)?%s" % (_DASH, _NOT_BOOK)
+           + r"(?:,\s?\d{1,3}(?!:)(?:\s?%s\s?\d{1,3}(?!:))?%s)*" % (_DASH, _NOT_BOOK))
+_PLACE = r"\d{1,3}:%s" % _VERSES
+REFERENCE = re.compile(
+    r"(?<![\w])(?P<book>%s)\b\.?\s*(?P<first>%s|\d{1,3}(?:\s?%s\s?\d{1,3})?(?![\d:]))"
+    r"(?P<more>(?:(?:;|,|,?\s+and|;?\s+cf\.)\s*%s)*)" % (_BOOKS, _PLACE, _DASH, _PLACE))
+
+
+def scripture_in(text):
+    """Every Bible reference in some text, as [(book, "2:38-41"), ...]."""
+    out = []
+    text = re.sub(r"\s+", " ", str(text).replace("\u00a0", " "))
+    for m in REFERENCE.finditer(text):
+        book, full = _SPELLINGS[re.sub(r"\s+", "", m.group("book"))]
+        last = BOOK_CHAPTERS[book]
+        first = re.sub(r"\s?%s\s?" % _DASH, "-", m.group("first"))
+        if ":" not in first:
+            # "Romans 8" is a chapter, but "Is 5" is probably not Isaiah. In a
+            # book of one chapter the number is a verse.
+            if last == 1:
+                out.append((book, first))
+            elif full and all(1 <= int(n) <= last for n in first.split("-")):
+                out.append((book, first))
+            continue
+        for place in [first] + re.findall(_PLACE, m.group("more")):
+            place = re.sub(r"\s?%s\s?" % _DASH, "-", place)
+            chapter, verses = place.split(":", 1)
+            if 1 <= int(chapter) <= last:
+                out += [(book, f"{chapter}:{v.strip()}") for v in verses.split(",")]
+    return out
+
+
+def article_scripture(soup):
+    """
+    The references in the body and the notes, as (place, count) by book in
+    Bible order. Pull quotes only repeat the body, and the raised footnote
+    numbers would run into the verse before them, so both are left out.
+    """
+    clone = BeautifulSoup(str(soup), "html.parser")
+    for el in clone.find_all(["sup", "aside", "script", "style"]):
+        el.decompose()
+    for a in clone.find_all("a", class_="footnote-back"):
+        a.decompose()
+    for br in clone.find_all("br"):
+        br.replace_with(" ")
+    blocks = ["p", "h1", "h2", "h3", "h4", "h5", "h6", "li", "td", "blockquote",
+              "figcaption"]
+    counts = {}
+    for el in clone.find_all(blocks):
+        if not el.find(blocks):
+            for ref in scripture_in(el.get_text()):
+                counts[ref] = counts.get(ref, 0) + 1
+    return sorted_scripture(counts)
+
+
+def sorted_scripture(counts):
+    def key(ref):
+        return (BOOK_ORDER[ref[0]], [int(n) for n in re.findall(r"\d+", ref[1])])
+    return [(ref, counts[ref]) for ref in sorted(counts, key=key)]
+
+
+def describe_article(found, scripture, meta):
+    """
+    Everything the site's other pages could want to know about this one.
+    Returns (metadata, tags, lines for the report).
+    """
+    log = []
+    split = lambda text: [x.strip() for x in re.split(r"[;,]", text or "") if x.strip()]
+    kind = (found.get("type") or "article").strip().lower()
+    if kind not in ("article", "video"):
+        log.append(f"WARNING Type is \u201c{kind}\u201d; expected article or video")
+    main = [f"{b} {p}" for b, p in scripture_in(found.get("scripture"))]
+    if found.get("scripture") and not main:
+        log.append("WARNING nothing on the Scripture line could be read as a reference")
+    data = {"title": meta["title"], "authors": meta["authors"], "type": kind,
+            "topics": split(found.get("topics")), "series": found.get("series") or "",
+            "part": found.get("part") or "", "main_scripture": main,
+            "scripture": [f"{b} {p}" for (b, p), _n in scripture]}
+    if not data["topics"]:
+        log.append("no topic given; add a line starting \u201cTopics:\u201d at the top")
+    # Books only: a tag per verse would swamp the site. Those the editor
+    # named, or else the few the article leans on most.
+    if main:
+        books = [b for b, _p in scripture_in(found.get("scripture"))]
+    else:
+        weight = {}
+        for (book, _place), count in scripture:
+            weight[book] = weight.get(book, 0) + count
+        books = [b for b in sorted(weight, key=weight.get, reverse=True)
+                 if weight[b] >= 3][:3]
+    tags = [kind.capitalize()] + ([data["series"]] if data["series"] else []) \
+        + data["topics"] + books
+    tags = list(dict.fromkeys(tags))
+    if scripture:
+        log.append(f"{len(scripture)} Scripture reference(s) found and stored")
+    return data, tags, log
+
+
+def metadata_block(data):
+    """The metadata as a script the browser neither runs nor shows."""
+    import json
+    text = json.dumps({k: v for k, v in data.items() if v}, ensure_ascii=False, indent=1)
+    text = text.replace("<", "\\u003c")       # so nothing in it can end the script
+    return f'<script type="application/json" class="cbm-meta">\n{text}\n</script>'
+
+
 RULE_LINE = "----- paste everything below this line into the Code Block -----"
 
 
@@ -1657,6 +1839,16 @@ def build_header(opts, meta, lifted, words, minutes):
         if kind in ("title", "author"):
             if meta[kind]:
                 out += f"{heading}\n{meta[kind]}\n\n"
+        elif kind == "tags":
+            out += f"{heading}\n{', '.join(meta['tags'])}\n\n"
+        elif kind == "scripture":
+            if meta["scripture"]:
+                by_book = {}
+                for (book, place), _count in meta["scripture"]:
+                    by_book.setdefault(book, []).append(place)
+                out += (f"{heading}\n  For checking only; already stored in the code.\n"
+                        + "".join(f"  {book} {'; '.join(places)}\n"
+                                  for book, places in by_book.items()) + "\n")
         elif kind == "pdf":
             if meta["pdf"]:
                 out += (f"{heading}\n"
@@ -1781,6 +1973,7 @@ def convert(path, decide_orphans=None, opts=None, pdf_file=None):
     used, notes = apply_rules(soup, opts)
     log += notes
     label_front_matter(soup, opts)
+    described = lift_metadata(soup)
     lifted, notes = lift_header_text(soup, opts)
     log += notes
     fix_self_links(soup)
@@ -1804,11 +1997,13 @@ def convert(path, decide_orphans=None, opts=None, pdf_file=None):
     heads = style_headings(soup)
     meta, words, minutes = assemble(soup, opts, pdf_file)
     meta["pictures"] = pictures
+    meta["scripture"] = article_scripture(soup)
+    metadata, meta["tags"], meta_log = describe_article(described, meta["scripture"], meta)
     rtl = mark_languages(soup)
     inline_he = tag_inline_hebrew(soup)
 
     body = restore_svg_case(tidy_lines(soup.decode()))
-    body = '<div class="cbm-article">\n' + body.strip() + "\n</div>"
+    body = '<div class="cbm-article">\n' + body.strip() + "\n</div>\n" + metadata_block(metadata)
     if soup.find(class_="cbm-share"):
         body = body.rstrip() + "\n" + SHARE_SCRIPT.strip() + "\n"
 
@@ -1820,7 +2015,7 @@ def convert(path, decide_orphans=None, opts=None, pdf_file=None):
     header, notes = build_header(opts, meta, lifted, words, minutes)
     for name, style in missing_styles(opts, used, meta):
         log.append(f"WARNING no {name.lower()} found: nothing uses the {style}")
-    log += notes
+    log += notes + meta_log
     log.append(f"{len(quotes)} pull quote(s); {moved} moved into place" if quotes
                else "no pull quotes")
     if figures:

@@ -1,6 +1,6 @@
 """
 CBM Article Converter
-Version 1.7.0
+Version 1.8.0
 
 A small window: choose an article, convert it, read what happened.
 Works on Windows and macOS. Nothing to install beyond the app itself.
@@ -935,6 +935,8 @@ class HeaderSections(RowEditor):
     built_in = core.BUILTIN_HEADER
     movable = True
     SOURCES = {"title": "the article's title", "author": "the article's author",
+               "tags": "the Type, Series and Topics lines, and Scripture",
+               "scripture": "references found in the article",
                "pdf": "the PDF link, when there is one",
                "profiles": "the byline, when a page is needed"}
 

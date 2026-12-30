@@ -1,6 +1,6 @@
 ===============================================================
  CBM ARTICLE CONVERTER - USER GUIDE
- Version 1.7.0
+ Version 1.8.0
 ===============================================================
 
 This turns a finished article into HTML that can be pasted
@@ -94,6 +94,24 @@ An SEO description can be given the same two ways: a paragraph
 in a style named SEO Description, or a line starting
 "SEO Description:". It is lifted out of the article and
 printed above the code.
+
+Describe the article the same way, with any of these lines
+before the first heading. Readers never see them:
+
+  Type: Article            or Video; Article if left out
+  Series: John G. Paton
+  Part: 6
+  Topics: Missions, Biography
+  Scripture: Acts 1:8      only if it is ABOUT a passage
+
+They are stored invisibly in the code. TAGS TO SET, above the
+code, lists the tags to give the post in Squarespace, which is
+how other pages can find it.
+
+Every Bible reference in the text and notes is found and
+stored without being marked. SCRIPTURE FOUND, above the code,
+lists them to check. A chapter on its own is recognised only
+with the book's full name: "Romans 8", but not "Rom. 8".
 
 These are the styles the converter starts out with. Which
 styles it looks for, and what each becomes, can be changed:
@@ -403,7 +421,7 @@ Share links on pull quotes do nothing
 
 Every finished file begins with a hidden line:
 
-  <!-- CBM Article Tools, Version 1.7.0 - converted 2026-10-04
+  <!-- CBM Article Tools, Version 1.8.0 - converted 2026-10-04
        10:32 - from: Gurtaev_Water_Baptism.html -->
 
 It never shows on the page. It survives into the Code Block,
